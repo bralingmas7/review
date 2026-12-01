@@ -1,16 +1,15 @@
+
 ==================================================
-LAPORAN PEMERIKSAAN PERUBAHAN PROJECT
-Tanggal : Tue Dec  1 18:14:55 WIB 2026
-Project : /data/data/com.termux/files/home/buku
+IDENTITAS PROJECT
 ==================================================
+Tanggal: Tue Dec  1 18:26:38 WIB 2026
+Folder: /data/data/com.termux/files/home/buku
+Branch: main
+Commit: e4d41ef Fix Google Drive metadata response type
 
-===== BRANCH =====
-main
-
-===== COMMIT TERAKHIR =====
-e4d41ef Sun Nov 29 13:41:00 2026 Fix Google Drive metadata response type
-
-===== STATUS GIT =====
+==================================================
+STATUS GIT
+==================================================
 ## main...origin/main
  M lib/main.dart
  M lib/screens/settings_screen.dart
@@ -46,61 +45,1133 @@ e4d41ef Sun Nov 29 13:41:00 2026 Fix Google Drive metadata response type
 ?? status
 ?? tambah_fitur.sh
 
-===== DAFTAR PERUBAHAN =====
-M	lib/main.dart
-M	lib/screens/settings_screen.dart
+==================================================
+SERVICE AUTO BACKUP
+==================================================
+FILE DITEMUKAN
+Jumlah baris: 191
+     1	import 'dart:async';
+     2	
+     3	import 'package:connectivity_plus/connectivity_plus.dart';
+     4	import 'package:flutter/foundation.dart';
+     5	import 'package:flutter/widgets.dart';
+     6	import 'package:google_sign_in/google_sign_in.dart';
+     7	
+     8	import '../db.dart';
+     9	import 'backup_crypto_service.dart';
+    10	import 'backup_credential_service.dart';
+    11	import 'backup_status.dart';
+    12	import 'google_drive_service.dart';
+    13	
+    14	class CloudAutoBackupService with WidgetsBindingObserver {
+    15	  CloudAutoBackupService._();
+    16	
+    17	  static final CloudAutoBackupService instance =
+    18	      CloudAutoBackupService._();
+    19	
+    20	  static const Duration _debounce = Duration(seconds: 3);
+    21	  static const Duration _retryDelay = Duration(minutes: 1);
+    22	
+    23	  final Connectivity _connectivity = Connectivity();
+    24	
+    25	  Timer? _timer;
+    26	  StreamSubscription<GoogleSignInAccount?>? _accountSubscription;
+    27	  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+    28	
+    29	  bool _started = false;
+    30	  bool _running = false;
+    31	
+    32	  bool _requestedWhileRunning = false;
+    33	
+    34	  void start() {
+    35	    if (_started) return;
+    36	    _started = true;
+    37	
+    38	    WidgetsBinding.instance.addObserver(this);
+    39	
+    40	    BackupStatus.instance.driveDirty.addListener(_onDirtyChanged);
+    41	
+    42	    _accountSubscription =
+    43	        GoogleDriveService.instance.accountChanges.listen(
+    44	      (account) {
+    45	        if (account != null) requestBackup();
+    46	      },
+    47	      onError: (Object error, StackTrace stack) {
+    48	        debugPrint('Auto backup: perubahan akun gagal: $error');
+    49	      },
+    50	    );
+    51	
+    52	    _connectivitySubscription =
+    53	        _connectivity.onConnectivityChanged.listen(
+    54	      (results) {
+    55	        if (results.any((r) => r != ConnectivityResult.none)) {
+    56	          requestBackup();
+    57	        }
+    58	      },
+    59	      onError: (Object error, StackTrace stack) {
+    60	        debugPrint('Auto backup: koneksi berubah: $error');
+    61	      },
+    62	    );
+    63	
+    64	    if (GoogleDriveService.instance.account != null) {
+    65	      requestBackup();
+    66	    }
+    67	  }
+    68	
+    69	  void _onDirtyChanged() {
+    70	    if (BackupStatus.instance.driveDirty.value == true) {
+    71	      requestBackup();
+    72	    } else {
+    73	      _timer?.cancel();
+    74	      _timer = null;
+    75	    }
+    76	  }
+    77	
+    78	  void requestBackup() {
+    79	    if (!_started ||
+    80	        BackupStatus.instance.driveDirty.value != true) {
+    81	      return;
+    82	    }
+    83	
+    84	    _timer?.cancel();
+    85	    _timer = Timer(_debounce, () {
+    86	      _timer = null;
+    87	      unawaited(_run());
+    88	    });
+    89	  }
+    90	
+    91	  @override
+    92	  void didChangeAppLifecycleState(AppLifecycleState state) {
+    93	    if (state == AppLifecycleState.resumed) {
+    94	      requestBackup();
+    95	    }
+    96	  }
+    97	
+    98	  Future<void> _run() async {
+    99	    if (_running) {
+   100	      _requestedWhileRunning = true;
+   101	      return;
+   102	    }
+   103	
+   104	    if (BackupStatus.instance.driveDirty.value != true) return;
+   105	
+   106	    if (GoogleDriveService.instance.account == null) return;
+   107	
+   108	    _running = true;
+   109	    Duration? retryAfter;
+   110	
+   111	    try {
+   112	      final connection = await _connectivity.checkConnectivity();
+   113	
+   114	      if (!connection.any((r) => r != ConnectivityResult.none)) {
+   115	        return;
+   116	      }
+   117	
+   118	      // Jangan mengganggu proses rotasi password yang belum selesai.
+   119	      final journal =
+   120	          await BackupCredentialService.instance.readRotationJournal();
+   121	
+   122	      if (journal != null) {
+   123	        retryAfter = _retryDelay;
+   124	        return;
+   125	      }
+   126	
+   127	      final password =
+   128	          await BackupCredentialService.instance.readPassword();
+   129	
+   130	      if (password == null) {
+   131	        debugPrint(
+   132	          'Auto backup tertunda: password backup belum tersimpan.',
+   133	        );
+   134	        return;
+   135	      }
+   136	
+   137	      if (password.runes.length <
+   138	          BackupCryptoService.minimumPasswordLength) {
+   139	        debugPrint(
+   140	          'Auto backup tertunda: password perlu diperbarui.',
+   141	        );
+   142	        return;
+   143	      }
+   144	
+   145	      final revision = BackupStatus.instance.revision;
+   146	
+   147	      final data = await AppDb.instance.exportBackup();
+   148	
+   149	      final encrypted =
+   150	          await BackupCryptoService.instance.encryptBackup(
+   151	        data,
+   152	        password,
+   153	      );
+   154	
+   155	      // Pastikan sesi masih aktif sebelum upload.
+   156	      if (GoogleDriveService.instance.account == null) return;
+   157	
+   158	      await GoogleDriveService.instance.uploadEncryptedBackup(encrypted);
+   159	
+   160	      await BackupStatus.instance.markDriveBackedUp(revision);
+   161	
+   162	      if (BackupStatus.instance.driveDirty.value == true) {
+   163	        // Ada perubahan baru ketika upload berlangsung.
+   164	        retryAfter = _debounce;
+   165	      }
+   166	
+   167	      debugPrint('Auto backup Google Drive berhasil.');
+   168	    } catch (error, stack) {
+   169	      debugPrint('Auto backup Google Drive gagal: $error');
+   170	      debugPrintStack(stackTrace: stack);
+   171	      retryAfter = _retryDelay;
+   172	    } finally {
+   173	      _running = false;
+   174	
+   175	      final requested = _requestedWhileRunning;
+   176	      _requestedWhileRunning = false;
+   177	
+   178	      if (BackupStatus.instance.driveDirty.value == true) {
+   179	        if (requested) {
+   180	          requestBackup();
+   181	        } else if (retryAfter != null) {
+   182	          _timer?.cancel();
+   183	          _timer = Timer(retryAfter, () {
+   184	            _timer = null;
+   185	            unawaited(_run());
+   186	          });
+   187	        }
+   188	      }
+   189	    }
+   190	  }
+   191	}
 
-===== FILE UNTRACKED =====
-add_backup_indicator.sh
-check
-commit
-diff
-fix_diag.sh
-fix_google_session.sh
-fix_ux.sh
-lib/main.dart.bak-auto-20261130-191410
-lib/screens/settings_screen.dart.bak-20261128-191029
-lib/screens/settings_screen.dart.bak-20261128-193238
-lib/screens/settings_screen.dart.bak-auto-20261130-191410
-lib/screens/settings_screen.dart.bak-final-20261128-202054
-lib/screens/settings_screen.dart.bak-journal-20261128-200940
-lib/screens/settings_screen.dart.bak-restore-20261128-202237
-lib/services/backup_credential_service.dart.bak-20261128-194408
-lib/services/cloud_auto_backup_service.dart
-lib/services/google_drive_service.dart.bak-20261128-193238
-lib/services/google_drive_service.dart.bak-20261129-133504
-patch_google_session.py
-patch_rollback_safe.py
-patch_rotasi_drive.py
-patch_rotasi_jurnal.txt
-patch_rotasi_settings.py
-patch_staging.py
-patch_upload_staging.py
-patchv3.py
-push
-rapikan_backup
-review/audit-auto-backup-20261201-180558.txt
-status
-tambah_fitur.sh
+==================================================
+DIFF MAIN DAN SETTINGS
+==================================================
+diff --git a/lib/main.dart b/lib/main.dart
+index 2279e12..eb8ac8e 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -4,11 +4,14 @@ import 'package:flutter/material.dart';
+ 
+ import 'screens/home_screen.dart';
+ import 'services/google_drive_service.dart';
++import 'services/cloud_auto_backup_service.dart';
+ 
+ void main() {
+   WidgetsFlutterBinding.ensureInitialized();
+   runApp(const BukuUtangApp());
+ 
++  CloudAutoBackupService.instance.start();
++
+   // Restore Google session without delaying offline-first app startup.
+   unawaited(
+     GoogleDriveService.instance.restoreAccount().then<void>(
+diff --git a/lib/screens/settings_screen.dart b/lib/screens/settings_screen.dart
+index 10e2b18..5afe851 100644
+--- a/lib/screens/settings_screen.dart
++++ b/lib/screens/settings_screen.dart
+@@ -1082,7 +1082,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
+                     leading: Icon(Icons.cloud_outlined),
+                     title: Text('Google Drive'),
+                     subtitle: Text(
+-                      'Hubungkan akun Google untuk menyiapkan backup cloud.',
++                      'Backup terenkripsi otomatis setelah data berubah, selama akun Google login dan internet tersedia.',
+                     ),
+                   ),
+                   Padding(
 
-===== RINGKASAN DIFF =====
- lib/main.dart                    | 3 +++
- lib/screens/settings_screen.dart | 2 +-
- 2 files changed, 4 insertions(+), 1 deletion(-)
+==================================================
+REFERENSI AUTO BACKUP DI SOURCE
+==================================================
+/data/data/com.termux/files/home/buku/lib/main.dart-2-
+/data/data/com.termux/files/home/buku/lib/main.dart-3-import 'package:flutter/material.dart';
+/data/data/com.termux/files/home/buku/lib/main.dart-4-
+/data/data/com.termux/files/home/buku/lib/main.dart-5-import 'screens/home_screen.dart';
+/data/data/com.termux/files/home/buku/lib/main.dart-6-import 'services/google_drive_service.dart';
+/data/data/com.termux/files/home/buku/lib/main.dart:7:import 'services/cloud_auto_backup_service.dart';
+/data/data/com.termux/files/home/buku/lib/main.dart-8-
+/data/data/com.termux/files/home/buku/lib/main.dart-9-void main() {
+/data/data/com.termux/files/home/buku/lib/main.dart-10-  WidgetsFlutterBinding.ensureInitialized();
+/data/data/com.termux/files/home/buku/lib/main.dart-11-  runApp(const BukuUtangApp());
+/data/data/com.termux/files/home/buku/lib/main.dart-12-
+/data/data/com.termux/files/home/buku/lib/main.dart:13:  CloudAutoBackupService.instance.start();
+/data/data/com.termux/files/home/buku/lib/main.dart-14-
+/data/data/com.termux/files/home/buku/lib/main.dart-15-  // Restore Google session without delaying offline-first app startup.
+/data/data/com.termux/files/home/buku/lib/main.dart-16-  unawaited(
+/data/data/com.termux/files/home/buku/lib/main.dart-17-    GoogleDriveService.instance.restoreAccount().then<void>(
+/data/data/com.termux/files/home/buku/lib/main.dart-18-      (_) {},
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-9-import 'backup_crypto_service.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-10-import 'backup_credential_service.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-11-import 'backup_status.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-12-import 'google_drive_service.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-13-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:14:class CloudAutoBackupService with WidgetsBindingObserver {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:15:  CloudAutoBackupService._();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-16-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:17:  static final CloudAutoBackupService instance =
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:18:      CloudAutoBackupService._();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-19-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-20-  static const Duration _debounce = Duration(seconds: 3);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-21-  static const Duration _retryDelay = Duration(minutes: 1);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-22-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-23-  final Connectivity _connectivity = Connectivity();
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-40-    BackupStatus.instance.driveDirty.addListener(_onDirtyChanged);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-41-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-42-    _accountSubscription =
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-43-        GoogleDriveService.instance.accountChanges.listen(
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-44-      (account) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:45:        if (account != null) requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-46-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-47-      onError: (Object error, StackTrace stack) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-48-        debugPrint('Auto backup: perubahan akun gagal: $error');
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-49-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-50-    );
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-51-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-52-    _connectivitySubscription =
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-53-        _connectivity.onConnectivityChanged.listen(
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-54-      (results) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-55-        if (results.any((r) => r != ConnectivityResult.none)) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:56:          requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-57-        }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-58-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-59-      onError: (Object error, StackTrace stack) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-60-        debugPrint('Auto backup: koneksi berubah: $error');
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-61-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-62-    );
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-63-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-64-    if (GoogleDriveService.instance.account != null) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:65:      requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-66-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-67-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-68-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-69-  void _onDirtyChanged() {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-70-    if (BackupStatus.instance.driveDirty.value == true) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:71:      requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-72-    } else {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-73-      _timer?.cancel();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-74-      _timer = null;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-75-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-76-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-77-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:78:  void requestBackup() {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-79-    if (!_started ||
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-80-        BackupStatus.instance.driveDirty.value != true) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-81-      return;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-82-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-83-
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-89-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-90-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-91-  @override
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-92-  void didChangeAppLifecycleState(AppLifecycleState state) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-93-    if (state == AppLifecycleState.resumed) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:94:      requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-95-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-96-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-97-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-98-  Future<void> _run() async {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-99-    if (_running) {
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-175-      final requested = _requestedWhileRunning;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-176-      _requestedWhileRunning = false;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-177-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-178-      if (BackupStatus.instance.driveDirty.value == true) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-179-        if (requested) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:180:          requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-181-        } else if (retryAfter != null) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-182-          _timer?.cancel();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-183-          _timer = Timer(retryAfter, () {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-184-            _timer = null;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-185-            unawaited(_run());
 
-===== JUMLAH PERUBAHAN =====
-3	0	lib/main.dart
-1	1	lib/screens/settings_screen.dart
+==================================================
+PEMICU PERUBAHAN SQLITE
+==================================================
+Tidak ditemukan.
 
-===== VALIDASI WHITESPACE =====
-HASIL: Tidak ditemukan masalah whitespace.
+==================================================
+LOGIN GOOGLE DAN KONEKSI
+==================================================
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-26-  final _shopNameController = TextEditingController();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-27-  final _shopHeaderController = TextEditingController();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-28-  final _shopFooterController = TextEditingController();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-29-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:30:  String? _googleEmail;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-31-  String _googleRestoreStatus = 'Belum diperiksa';
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:32:  StreamSubscription<GoogleSignInAccount?>? _googleAccountSubscription;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-33-  bool _rotationRecoveryRunning = false;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-34-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-35-  @override
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-36-  void initState() {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-37-    super.initState();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-38-    _loadShopSettings();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-39-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-40-    final google = GoogleDriveService.instance;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:41:    _googleEmail = google.account?.email;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-42-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-43-    _googleAccountSubscription = google.accountChanges.listen(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-44-      (account) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-45-        // Event tanpa akun tidak menghapus identitas yang tersimpan.
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-46-        // Logout eksplisit ditangani oleh _logoutGoogle().
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-47-        if (!mounted || account == null) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-48-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-49-        setState(() {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:50:          _googleEmail = account.email;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-51-          _googleRestoreStatus =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-52-              GoogleDriveService.instance.restoreDiagnostic;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-53-        });
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-54-      },
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-113-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-114-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-115-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-116-      setState(() {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:117:        _googleEmail = account?.email ?? savedEmail;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-118-        final base = account != null
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-119-            ? 'SESI_AKTIF'
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-120-            : savedEmail != null
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-121-                ? 'IDENTITAS_TERSIMPAN_SESI_BELUM_AKTIF'
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-143-      final email =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-144-          await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-145-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-146-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:147:      setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-148-      _message('Google Drive berhasil terhubung: $email');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-149-      await _recoverPendingCloudPasswordRotation();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-150-    } catch (e) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-151-      _message('Koneksi Google gagal: $e');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-162-      final email =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-163-          await GoogleDriveService.instance.switchAccount();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-164-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-165-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:166:      setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-167-      _message('Akun Google berhasil diganti: $email');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-168-      await _recoverPendingCloudPasswordRotation();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-169-    } catch (e) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-170-      _message('Ganti akun gagal: $e');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-180-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-181-      await GoogleDriveService.instance.signOut();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-182-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-183-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:184:      setState(() => _googleEmail = null);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-185-      _message('Logout Google berhasil. Data lokal tetap aman.');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-186-    } catch (e) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-187-      _message('Logout Google gagal: $e');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-188-    } finally {
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-398-    }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-399-  }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-400-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-401-  Future<void> _cloudBackup() async {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:402:    if (_busy || _googleEmail == null) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-403-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-404-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-405-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-406-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-407-      if (await _blockIfCloudRotationPending()) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-408-      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-409-        final email = await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-410-        if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:411:        setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-412-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-413-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-414-      var password = await BackupCredentialService.instance.readPassword();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-415-      var savePasswordAfterUpload = false;
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-633-    }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-634-  }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-635-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-636-  Future<void> _rotateCloudPassword() async {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:637:    if (_busy || _googleEmail == null) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-638-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-639-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-640-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-641-    String? stagedFileId;
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-646-      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-647-        final email =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-648-            await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-649-        if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:650:        setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-651-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-652-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-653-      final files =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-654-          await GoogleDriveService.instance.listEncryptedBackups();
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-862-    }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-863-  }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-864-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-865-  Future<void> _cloudRestore() async {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:866:    if (_busy || _googleEmail == null) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-867-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-868-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-869-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-870-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-871-      if (await _blockIfCloudRotationPending()) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-872-      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-873-        final email = await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-874-        if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:875:        setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-876-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-877-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-878-      final files =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-879-          await GoogleDriveService.instance.listEncryptedBackups();
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1094-                        children: [
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1095-                          Text(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1096-                            GoogleDriveService.instance.account != null
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1097-                                ? 'Sesi Google aktif.'
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1098:                                : _googleEmail != null
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1099-                                    ? 'Akun tersimpan. Ketuk "Verifikasi akun Google" '
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1100-                                        'sebelum backup atau pulihkan.'
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1101-                                    : 'Belum terhubung ke Google Drive.',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1102-                            style: const TextStyle(fontSize: 13),
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1109-                        ],
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1110-                      ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1111-                    ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1112-                  ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1113:                  if (_googleEmail != null) ...[
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1114-                    const SizedBox(height: 8),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1115-                    ListTile(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1116-                      contentPadding: EdgeInsets.zero,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1117-                      leading: const Icon(Icons.account_circle_outlined),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1118-                      title: const Text('Akun Google terakhir digunakan'),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1119:                      subtitle: Text(_googleEmail!),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1120-                    ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1121-                    if (GoogleDriveService.instance.account == null) ...[
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1122-                      const SizedBox(height: 8),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1123-                      SizedBox(
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1153-                        icon: const Icon(Icons.login),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1154-                        label: const Text('Hubungkan Google Drive'),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1155-                      ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1156-                    ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1157:                  if (_googleEmail != null) ...[
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1158-                    const SizedBox(height: 12),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1159-                    SizedBox(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1160-                      width: double.infinity,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1161-                      child: FilledButton.icon(
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-24-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-25-  static const int _backupVersion = 1;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-26-  static const int _maximumBackupBytes = 100 * 1024 * 1024;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-27-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:28:  final GoogleSignIn _google = GoogleSignIn.instance;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-29-  final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-30-  static const String _savedAccountEmailKey = 'google_drive_saved_email';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-31-  Future<void>? _initialization;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:32:  GoogleSignInAccount? _account;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:33:  StreamSubscription<GoogleSignInAuthenticationEvent>? _authSubscription;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-34-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:35:  final StreamController<GoogleSignInAccount?> _accountChanges =
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:36:      StreamController<GoogleSignInAccount?>.broadcast();
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-37-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:38:  GoogleSignInAccount? get account => _account;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:39:  Stream<GoogleSignInAccount?> get accountChanges =>
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-40-      _accountChanges.stream;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-41-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:42:  void _setAccount(GoogleSignInAccount? account) {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-43-    _account = account;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-44-    _accountChanges.add(account);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-45-  }
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-46-
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-52-    await _google.initialize(serverClientId: _serverClientId);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-53-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-54-    _authSubscription ??= _google.authenticationEvents.listen(
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-55-      (event) {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:56:        if (event is GoogleSignInAuthenticationEventSignIn) {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-57-          _restoreDiagnostic = 'AUTH_EVENT_SIGN_IN';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-58-          _setAccount(event.user);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:59:        } else if (event is GoogleSignInAuthenticationEventSignOut) {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-60-          _restoreDiagnostic = 'AUTH_EVENT_SIGN_OUT';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-61-          _setAccount(null);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-62-        }
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-63-      },
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-73-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-74-  Future<String?> loadSavedAccountEmail() =>
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-75-      _preferences.getString(_savedAccountEmailKey);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-76-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:77:  Future<GoogleSignInAccount?> restoreAccount() async {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-78-    _restoreDiagnostic = 'INITIALIZING';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-79-    await initialize();
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-80-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-81-    if (_account != null) {
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-124-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-125-    final authorizationClient = currentAccount.authorizationClient;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-126-    final authorization =
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-127-        await authorizationClient.authorizationForScopes(_scopes) ??
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:128:        await authorizationClient.authorizeScopes(_scopes);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-129-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-130-    final client = authorization.authClient(scopes: _scopes);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-131-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-132-    try {
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-414-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-415-    final authorizationClient = account.authorizationClient;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-416-    final authorization =
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-417-        await authorizationClient.authorizationForScopes(_scopes) ??
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:418:        await authorizationClient.authorizeScopes(_scopes);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-419-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-420-    final client = authorization.authClient(scopes: _scopes);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-421-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-422-    try {
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-1-import 'dart:async';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-2-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:3:import 'package:connectivity_plus/connectivity_plus.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-4-import 'package:flutter/foundation.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-5-import 'package:flutter/widgets.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-6-import 'package:google_sign_in/google_sign_in.dart';
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-7-
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-19-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-20-  static const Duration _debounce = Duration(seconds: 3);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-21-  static const Duration _retryDelay = Duration(minutes: 1);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-22-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:23:  final Connectivity _connectivity = Connectivity();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-24-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-25-  Timer? _timer;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:26:  StreamSubscription<GoogleSignInAccount?>? _accountSubscription;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:27:  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-28-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-29-  bool _started = false;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-30-  bool _running = false;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-31-
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-48-        debugPrint('Auto backup: perubahan akun gagal: $error');
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-49-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-50-    );
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-51-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:52:    _connectivitySubscription =
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:53:        _connectivity.onConnectivityChanged.listen(
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-54-      (results) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:55:        if (results.any((r) => r != ConnectivityResult.none)) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-56-          requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-57-        }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-58-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-59-      onError: (Object error, StackTrace stack) {
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-88-    });
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-89-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-90-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-91-  @override
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:92:  void didChangeAppLifecycleState(AppLifecycleState state) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:93:    if (state == AppLifecycleState.resumed) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-94-      requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-95-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-96-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-97-
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-108-    _running = true;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-109-    Duration? retryAfter;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-110-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-111-    try {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:112:      final connection = await _connectivity.checkConnectivity();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-113-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:114:      if (!connection.any((r) => r != ConnectivityResult.none)) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-115-        return;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-116-      }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-117-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-118-      // Jangan mengganggu proses rotasi password yang belum selesai.
 
-===== LIMA COMMIT TERAKHIR =====
-e4d41ef Fix Google Drive metadata response type
-c799b09 Perbaiki rotasi password backup terenkripsi
-4e05ff1 Perbaikan backup Google Drive
-62f418a Fix connectivity plus dependency conflict
-e99a53d Fix share plus dependency conflict
+==================================================
+UPLOAD DAN ENKRIPSI BACKUP
+==================================================
+/data/data/com.termux/files/home/buku/lib/main.dart-13-  CloudAutoBackupService.instance.start();
+/data/data/com.termux/files/home/buku/lib/main.dart-14-
+/data/data/com.termux/files/home/buku/lib/main.dart-15-  // Restore Google session without delaying offline-first app startup.
+/data/data/com.termux/files/home/buku/lib/main.dart-16-  unawaited(
+/data/data/com.termux/files/home/buku/lib/main.dart:17:    GoogleDriveService.instance.restoreAccount().then<void>(
+/data/data/com.termux/files/home/buku/lib/main.dart-18-      (_) {},
+/data/data/com.termux/files/home/buku/lib/main.dart-19-      onError: (Object error, StackTrace stack) {
+/data/data/com.termux/files/home/buku/lib/main.dart-20-        debugPrint('Pemulihan sesi Google saat startup gagal: $error');
+/data/data/com.termux/files/home/buku/lib/main.dart-21-      },
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-36-  void initState() {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-37-    super.initState();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-38-    _loadShopSettings();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-39-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:40:    final google = GoogleDriveService.instance;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-41-    _googleEmail = google.account?.email;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-42-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-43-    _googleAccountSubscription = google.accountChanges.listen(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-44-      (account) {
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-48-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-49-        setState(() {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-50-          _googleEmail = account.email;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-51-          _googleRestoreStatus =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:52:              GoogleDriveService.instance.restoreDiagnostic;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-53-        });
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-54-      },
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-55-      onError: (Object error, StackTrace stack) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-56-        debugPrint('Perubahan sesi Google gagal: $error');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-106-  }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-107-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-108-  Future<void> _restoreGoogleStatus() async {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-109-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:110:      final google = GoogleDriveService.instance;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-111-      final account = await google.restoreAccount();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-112-      final savedEmail = await google.loadSavedAccountEmail();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-113-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-114-      if (!mounted) return;
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-128-    } catch (e) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-129-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-130-      setState(() {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-131-        _googleRestoreStatus =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:132:            GoogleDriveService.instance.restoreDiagnostic;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-133-      });
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-134-      debugPrint('Pemulihan status Google gagal: $e');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-135-    }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-136-  }
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-140-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-141-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-142-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-143-      final email =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:144:          await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-145-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-146-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-147-      setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-148-      _message('Google Drive berhasil terhubung: $email');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-159-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-160-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-161-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-162-      final email =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:163:          await GoogleDriveService.instance.switchAccount();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-164-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-165-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-166-      setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-167-      _message('Akun Google berhasil diganti: $email');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-177-    if (_busy) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-178-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-179-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-180-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:181:      await GoogleDriveService.instance.signOut();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-182-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-183-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-184-      setState(() => _googleEmail = null);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-185-      _message('Logout Google berhasil. Data lokal tetap aman.');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-323-                          : 'Minimal 8 karakter untuk kompatibilitas backup lama',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-324-                    ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-325-                    validator: (value) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-326-                      final minimumLength = confirm
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:327:                          ? BackupCryptoService.minimumPasswordLength
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-328-                          : 8;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-329-                      if ((value ?? '').runes.length < minimumLength) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-330-                        return 'Password minimal $minimumLength karakter.';
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-331-                      }
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-397-      confirmController.dispose();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-398-    }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-399-  }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-400-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:401:  Future<void> _cloudBackup() async {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-402-    if (_busy || _googleEmail == null) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-403-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-404-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-405-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-406-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-407-      if (await _blockIfCloudRotationPending()) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:408:      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:409:        final email = await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-410-        if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-411-        setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-412-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-413-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-414-      var password = await BackupCredentialService.instance.readPassword();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-415-      var savePasswordAfterUpload = false;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-416-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-417-      if (password != null &&
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:418:          password.runes.length < BackupCryptoService.minimumPasswordLength) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-419-        _message(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-420-          'Password lama perlu diperbarui melalui Ganti Password Backup.',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-421-        );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-422-        return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-423-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-424-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-425-      if (password == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-426-        final existing =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:427:            await GoogleDriveService.instance.listEncryptedBackups();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-428-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-429-        if (existing.isNotEmpty) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-430-          _message(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-431-            'Backup cloud sudah ada, tetapi password belum tersimpan. '
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-441-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-442-      final revision = BackupStatus.instance.revision;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-443-      final data = await AppDb.instance.exportBackup();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-444-      final encrypted =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:445:          await BackupCryptoService.instance.encryptBackup(data, password);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-446-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-447-      final uploaded =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:448:          await GoogleDriveService.instance.uploadEncryptedBackup(encrypted);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-449-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-450-      if (savePasswordAfterUpload) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-451-        try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-452-          await BackupCredentialService.instance.savePassword(password);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-499-      final credentials = BackupCredentialService.instance;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-500-      final journal = await credentials.readRotationJournal();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-501-      if (journal == null) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-502-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:503:      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-504-        _message(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-505-          'Ada rotasi password yang tertunda. Hubungkan akun Google '
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-506-          'yang sama seperti saat rotasi dilakukan.',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-507-        );
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-512-      final newFileId = journal['newFileId'] as String;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-513-      final oldPassword = journal['oldPassword'] as String;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-514-      final newPassword = journal['newPassword'] as String;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-515-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:516:      final drive = GoogleDriveService.instance;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-517-      final oldMeta = await drive.getEncryptedBackupMetadata(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-518-      final newMeta = await drive.getEncryptedBackupMetadata(newFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-519-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-520-      final oldProps = oldMeta.appProperties ?? <String, String>{};
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-531-          newProps['format'] == 'encrypted_backup_staging';
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-532-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-533-      if (newCanonical) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-534-        final encrypted = await drive.downloadEncryptedBackup(newFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:535:        final decoded = await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-536-          encrypted,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-537-          newPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-538-        );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-539-        AppDb.validateBackupData(decoded);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-549-        if (oldCanonical) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-550-          final oldEncrypted =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-551-              await drive.downloadEncryptedBackup(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-552-          final oldDecoded =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:553:              await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-554-            oldEncrypted,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-555-            oldPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-556-          );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-557-          AppDb.validateBackupData(oldDecoded);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-592-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-593-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-594-      if (oldCanonical && (newStaging || newMeta.trashed == true)) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-595-        final encrypted = await drive.downloadEncryptedBackup(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:596:        final decoded = await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-597-          encrypted,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-598-          oldPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-599-        );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-600-        AppDb.validateBackupData(decoded);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-642-    bool journalCreated = false;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-643-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-644-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-645-      if (await _blockIfCloudRotationPending()) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:646:      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-647-        final email =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:648:            await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-649-        if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-650-        setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-651-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-652-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-653-      final files =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:654:          await GoogleDriveService.instance.listEncryptedBackups();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-655-      if (files.isEmpty) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-656-        _message('Belum ada backup cloud yang bisa diganti kuncinya.');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-657-        return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-658-      }
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-661-      if (oldFileId == null || oldFileId.isEmpty) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-662-        throw StateError('ID backup lama tidak tersedia.');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-663-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-664-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:665:      final oldMeta = await GoogleDriveService.instance
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-666-          .getEncryptedBackupMetadata(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-667-      final oldProps = oldMeta.appProperties ?? <String, String>{};
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-668-      if (oldMeta.trashed == true ||
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-669-          oldProps['app'] != 'buku_utang_warung' ||
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-671-        throw StateError('Backup lama bukan file kanonis yang aktif.');
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-672-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-673-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-674-      final oldEncrypted =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:675:          await GoogleDriveService.instance.downloadEncryptedBackup(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-676-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-677-      var oldPassword =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-678-          await BackupCredentialService.instance.readPassword();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-679-      Map<String, dynamic>? originalData;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-680-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-681-      if (oldPassword != null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-682-        try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:683:          originalData = await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-684-            oldEncrypted,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-685-            oldPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-686-          );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-687-          AppDb.validateBackupData(originalData);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-692-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-693-      if (originalData == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-694-        oldPassword = await _askCloudPassword(confirm: false);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-695-        if (oldPassword == null || !mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:696:        originalData = await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-697-          oldEncrypted,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-698-          oldPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-699-        );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-700-        AppDb.validateBackupData(originalData);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-708-      final newPassword = await _askCloudPassword(confirm: true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-709-      if (newPassword == null || !mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-710-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-711-      final newEncrypted =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:712:          await BackupCryptoService.instance.encryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-713-        originalData,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-714-        newPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-715-      );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-716-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:717:      final uploaded = await GoogleDriveService.instance
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-718-          .createEncryptedBackupVersion(newEncrypted);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-719-      stagedFileId = uploaded.id;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-720-      if (stagedFileId == null || stagedFileId!.isEmpty) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-721-        throw StateError('ID backup staging tidak tersedia.');
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-729-        phase: 'stagingCreated',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-730-      );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-731-      journalCreated = true;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-732-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:733:      final downloadedNew = await GoogleDriveService.instance
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-734-          .downloadEncryptedBackup(stagedFileId!);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-735-      final verifiedData =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:736:          await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-737-        downloadedNew,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-738-        newPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-739-      );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-740-      AppDb.validateBackupData(verifiedData);
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-759-        newPassword: newPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-760-        phase: 'newPasswordSaved',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-761-      );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-762-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:763:      await GoogleDriveService.instance
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-764-          .activateEncryptedBackupVersion(stagedFileId!);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-765-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:766:      final activated = await GoogleDriveService.instance
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-767-          .getEncryptedBackupMetadata(stagedFileId!);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-768-      final activatedProps =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-769-          activated.appProperties ?? <String, String>{};
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-770-      if (activated.trashed == true ||
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-782-        newPassword: newPassword,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-783-        phase: 'newActivated',
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-784-      );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-785-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:786:      await GoogleDriveService.instance.trashEncryptedBackup(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:787:      final oldAfterTrash = await GoogleDriveService.instance
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-788-          .getEncryptedBackupMetadata(oldFileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-789-      if (oldAfterTrash.trashed != true) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-790-        throw StateError(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-791-          'Backup baru aktif, tetapi backup lama belum terkonfirmasi masuk sampah.',
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-868-    setState(() => _busy = true);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-869-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-870-    try {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-871-      if (await _blockIfCloudRotationPending()) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:872:      if (GoogleDriveService.instance.account == null) {
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:873:        final email = await GoogleDriveService.instance.connectAndTest();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-874-        if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-875-        setState(() => _googleEmail = email);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-876-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-877-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-878-      final files =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:879:          await GoogleDriveService.instance.listEncryptedBackups();
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-880-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-881-      if (!mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-882-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-883-      if (files.isEmpty) {
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-900-      }
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-901-      if (password == null || !mounted) return;
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-902-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-903-      final encrypted =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:904:          await GoogleDriveService.instance.downloadEncryptedBackup(fileId);
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-905-
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-906-      final decoded =
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:907:          await BackupCryptoService.instance.decryptBackup(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-908-        encrypted,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-909-        password,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-910-      );
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-911-
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1092-                      child: Column(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1093-                        crossAxisAlignment: CrossAxisAlignment.start,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1094-                        children: [
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1095-                          Text(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1096:                            GoogleDriveService.instance.account != null
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1097-                                ? 'Sesi Google aktif.'
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1098-                                : _googleEmail != null
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1099-                                    ? 'Akun tersimpan. Ketuk "Verifikasi akun Google" '
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1100-                                        'sebelum backup atau pulihkan.'
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1117-                      leading: const Icon(Icons.account_circle_outlined),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1118-                      title: const Text('Akun Google terakhir digunakan'),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1119-                      subtitle: Text(_googleEmail!),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1120-                    ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1121:                    if (GoogleDriveService.instance.account == null) ...[
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1122-                      const SizedBox(height: 8),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1123-                      SizedBox(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1124-                        width: double.infinity,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1125-                        child: FilledButton.icon(
+--
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1158-                    const SizedBox(height: 12),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1159-                    SizedBox(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1160-                      width: double.infinity,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1161-                      child: FilledButton.icon(
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart:1162:                        onPressed: _busy ? null : _cloudBackup,
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1163-                        icon: const Icon(Icons.cloud_upload_outlined),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1164-                        label: const Text('Backup ke Google Drive'),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1165-                      ),
+/data/data/com.termux/files/home/buku/lib/screens/settings_screen.dart-1166-                    ),
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-6-import 'package:google_sign_in/google_sign_in.dart';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-7-import 'package:googleapis/drive/v3.dart' as drive;
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-8-import 'package:shared_preferences/shared_preferences.dart';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-9-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:10:class GoogleDriveService {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:11:  GoogleDriveService._();
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-12-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:13:  static final GoogleDriveService instance = GoogleDriveService._();
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-14-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-15-  static const String _serverClientId =
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-16-      '83176740993-ughbfdiak2v3mq31prsfpae7pffkaku7.apps.googleusercontent.com';
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-17-
+--
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-304-      );
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-305-    });
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-306-  }
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-307-
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart:308:  Future<drive.File> uploadEncryptedBackup(
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-309-    List<int> encryptedBytes,
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-310-  ) async {
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-311-    _validateEncryptedFile(encryptedBytes);
+/data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart-312-
+--
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-3-import 'dart:typed_data';
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-4-
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-5-import 'package:cryptography/cryptography.dart';
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-6-
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart:7:class BackupCryptoService {
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart:8:  BackupCryptoService._();
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-9-
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart:10:  static final BackupCryptoService instance = BackupCryptoService._();
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-11-
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-12-  static const int minimumPasswordLength = 12;
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-13-  static const int _legacyMinimumPasswordLength = 8;
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-14-  static const int _version = 1;
+--
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-37-      );
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-38-    }
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-39-  }
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-40-
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart:41:  Future<Uint8List> encryptBackup(
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-42-    Map<String, Object?> backup,
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-43-    String password,
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-44-  ) async {
+/data/data/com.termux/files/home/buku/lib/services/backup_crypto_service.dart-45-    _validatePassword(password);
+--
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-19-    return _storage.read(key: _passwordKey);
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-20-  }
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-21-
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-22-  // Accept 8+ characters here to preserve access to older backups.
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart:23:  // New passwords are enforced at 12+ characters by BackupCryptoService.
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-24-  Future<void> savePassword(String password) async {
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-25-    if (password.runes.length < 8) {
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-26-      throw ArgumentError('Password backup minimal 8 karakter.');
+/data/data/com.termux/files/home/buku/lib/services/backup_credential_service.dart-27-    }
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-39-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-40-    BackupStatus.instance.driveDirty.addListener(_onDirtyChanged);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-41-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-42-    _accountSubscription =
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:43:        GoogleDriveService.instance.accountChanges.listen(
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-44-      (account) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-45-        if (account != null) requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-46-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-47-      onError: (Object error, StackTrace stack) {
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-60-        debugPrint('Auto backup: koneksi berubah: $error');
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-61-      },
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-62-    );
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-63-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:64:    if (GoogleDriveService.instance.account != null) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-65-      requestBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-66-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-67-  }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-68-
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-102-    }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-103-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-104-    if (BackupStatus.instance.driveDirty.value != true) return;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-105-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:106:    if (GoogleDriveService.instance.account == null) return;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-107-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-108-    _running = true;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-109-    Duration? retryAfter;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-110-
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-134-        return;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-135-      }
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-136-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-137-      if (password.runes.length <
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:138:          BackupCryptoService.minimumPasswordLength) {
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-139-        debugPrint(
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-140-          'Auto backup tertunda: password perlu diperbarui.',
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-141-        );
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-142-        return;
+--
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-146-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-147-      final data = await AppDb.instance.exportBackup();
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-148-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-149-      final encrypted =
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:150:          await BackupCryptoService.instance.encryptBackup(
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-151-        data,
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-152-        password,
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-153-      );
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-154-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-155-      // Pastikan sesi masih aktif sebelum upload.
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:156:      if (GoogleDriveService.instance.account == null) return;
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-157-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart:158:      await GoogleDriveService.instance.uploadEncryptedBackup(encrypted);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-159-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-160-      await BackupStatus.instance.markDriveBackedUp(revision);
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-161-
+/data/data/com.termux/files/home/buku/lib/services/cloud_auto_backup_service.dart-162-      if (BackupStatus.instance.driveDirty.value == true) {
 
-===== SELESAI =====
-Laporan: /data/data/com.termux/files/home/review/project-check_20261201_181455.txt
+==================================================
+DEPENDENSI TERKAIT
+==================================================
+12:  sqflite: ^2.3.3
+17:  google_sign_in: ^7.2.0
+19:  extension_google_sign_in_as_googleapis_auth: ^3.0.0
+20:  cryptography: ^2.7.0
+21:  shared_preferences: 2.3.1
+23:  connectivity_plus: ^7.3.1
+30:  sqflite_common_ffi: 2.3.3
+
+==================================================
+DIFF CHECK
+==================================================
+Exit code: 0
+
+==================================================
+AKHIR LAPORAN
+==================================================
+Laporan: /data/data/com.termux/files/home/review/audit-cloud-auto-backup_20261201_182638.txt
