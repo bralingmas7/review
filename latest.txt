@@ -1,1 +1,106 @@
-abc
+==================================================
+LAPORAN PEMERIKSAAN PERUBAHAN PROJECT
+Tanggal : Tue Dec  1 18:14:55 WIB 2026
+Project : /data/data/com.termux/files/home/buku
+==================================================
+
+===== BRANCH =====
+main
+
+===== COMMIT TERAKHIR =====
+e4d41ef Sun Nov 29 13:41:00 2026 Fix Google Drive metadata response type
+
+===== STATUS GIT =====
+## main...origin/main
+ M lib/main.dart
+ M lib/screens/settings_screen.dart
+?? add_backup_indicator.sh
+?? check
+?? commit
+?? diff
+?? fix_diag.sh
+?? fix_google_session.sh
+?? fix_ux.sh
+?? lib/main.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-20261128-191029
+?? lib/screens/settings_screen.dart.bak-20261128-193238
+?? lib/screens/settings_screen.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-final-20261128-202054
+?? lib/screens/settings_screen.dart.bak-journal-20261128-200940
+?? lib/screens/settings_screen.dart.bak-restore-20261128-202237
+?? lib/services/backup_credential_service.dart.bak-20261128-194408
+?? lib/services/cloud_auto_backup_service.dart
+?? lib/services/google_drive_service.dart.bak-20261128-193238
+?? lib/services/google_drive_service.dart.bak-20261129-133504
+?? patch_google_session.py
+?? patch_rollback_safe.py
+?? patch_rotasi_drive.py
+?? patch_rotasi_jurnal.txt
+?? patch_rotasi_settings.py
+?? patch_staging.py
+?? patch_upload_staging.py
+?? patchv3.py
+?? push
+?? rapikan_backup
+?? review/
+?? status
+?? tambah_fitur.sh
+
+===== DAFTAR PERUBAHAN =====
+M	lib/main.dart
+M	lib/screens/settings_screen.dart
+
+===== FILE UNTRACKED =====
+add_backup_indicator.sh
+check
+commit
+diff
+fix_diag.sh
+fix_google_session.sh
+fix_ux.sh
+lib/main.dart.bak-auto-20261130-191410
+lib/screens/settings_screen.dart.bak-20261128-191029
+lib/screens/settings_screen.dart.bak-20261128-193238
+lib/screens/settings_screen.dart.bak-auto-20261130-191410
+lib/screens/settings_screen.dart.bak-final-20261128-202054
+lib/screens/settings_screen.dart.bak-journal-20261128-200940
+lib/screens/settings_screen.dart.bak-restore-20261128-202237
+lib/services/backup_credential_service.dart.bak-20261128-194408
+lib/services/cloud_auto_backup_service.dart
+lib/services/google_drive_service.dart.bak-20261128-193238
+lib/services/google_drive_service.dart.bak-20261129-133504
+patch_google_session.py
+patch_rollback_safe.py
+patch_rotasi_drive.py
+patch_rotasi_jurnal.txt
+patch_rotasi_settings.py
+patch_staging.py
+patch_upload_staging.py
+patchv3.py
+push
+rapikan_backup
+review/audit-auto-backup-20261201-180558.txt
+status
+tambah_fitur.sh
+
+===== RINGKASAN DIFF =====
+ lib/main.dart                    | 3 +++
+ lib/screens/settings_screen.dart | 2 +-
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+===== JUMLAH PERUBAHAN =====
+3	0	lib/main.dart
+1	1	lib/screens/settings_screen.dart
+
+===== VALIDASI WHITESPACE =====
+HASIL: Tidak ditemukan masalah whitespace.
+
+===== LIMA COMMIT TERAKHIR =====
+e4d41ef Fix Google Drive metadata response type
+c799b09 Perbaiki rotasi password backup terenkripsi
+4e05ff1 Perbaikan backup Google Drive
+62f418a Fix connectivity plus dependency conflict
+e99a53d Fix share plus dependency conflict
+
+===== SELESAI =====
+Laporan: /data/data/com.termux/files/home/review/project-check_20261201_181455.txt
