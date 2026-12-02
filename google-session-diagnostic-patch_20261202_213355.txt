@@ -1,0 +1,33 @@
+LAPORAN PATCH DIAGNOSTIK SESI GOOGLE
+Tanggal: 2026-12-02T21:33:55+07:00
+Branch: test/cloud-auto-backup-20261201
+
+Fitur:
+- Log otomatis saat aplikasi dibuka.
+- Deteksi sesi sebelumnya yang tidak sempat ditutup normal.
+- Log lifecycle aplikasi.
+- Log proses initialize Google.
+- Log proses lightweight authentication.
+- Log hasil restore dan jenis error.
+- Log proses autentikasi manual.
+- Tombol ekspor TXT di Pengaturan.
+
+File baru:
+lib/services/session_diagnostic_service.dart
+
+Backup:
+lib/main.dart.bak-session-diagnostic-20261202_213355
+lib/services/google_drive_service.dart.bak-session-diagnostic-20261202_213355
+lib/screens/settings_screen.dart.bak-session-diagnostic-20261202_213355
+
+Diff check:
+
+Diff stat:
+ lib/main.dart                          |  4 ++-
+ lib/screens/settings_screen.dart       | 57 ++++++++++++++++++++++++++++++++++
+ lib/services/google_drive_service.dart | 24 +++++++++++++-
+ 3 files changed, 83 insertions(+), 2 deletions(-)
+
+CATATAN:
+Belum commit dan belum push.
+Log tidak dirancang menyimpan token, password, email, atau isi database.
