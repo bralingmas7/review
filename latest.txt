@@ -1,9 +1,8 @@
-REVIEW GOOGLE SESSION FIX
-Wed Dec  2 18:51:32 WIB 2026
-========================================
-
-=== BRANCH ===
-test/cloud-auto-backup-20261201
+LAPORAN PATCH GOOGLE SESSION
+Waktu: 2026-12-02T18:59:36+07:00
+Project: /data/data/com.termux/files/home/buku
+Branch: test/cloud-auto-backup-20261201
+Backup: /data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
 
 === STATUS GIT ===
  M lib/services/google_drive_service.dart
@@ -28,6 +27,7 @@ test/cloud-auto-backup-20261201
 ?? lib/services/google_drive_service.dart.bak-20261128-193238
 ?? lib/services/google_drive_service.dart.bak-20261129-133504
 ?? lib/services/google_drive_service.dart.bak-session-fix-20261202-184952
+?? lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
 ?? patch_google_session.py
 ?? patch_rollback_safe.py
 ?? patch_rotasi_drive.py
@@ -44,9 +44,13 @@ test/cloud-auto-backup-20261201
 
 === DIFF CHECK ===
 
-=== DIFF SOURCE ===
+=== DIFF STAT ===
+ lib/services/google_drive_service.dart | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+=== DIFF GOOGLE DRIVE SERVICE ===
 diff --git a/lib/services/google_drive_service.dart b/lib/services/google_drive_service.dart
-index 319c1b8..c8fcea6 100644
+index 319c1b8..1c2a697 100644
 --- a/lib/services/google_drive_service.dart
 +++ b/lib/services/google_drive_service.dart
 @@ -29,6 +29,7 @@ class GoogleDriveService {
@@ -57,488 +61,55 @@ index 319c1b8..c8fcea6 100644
    GoogleSignInAccount? _account;
    StreamSubscription<GoogleSignInAuthenticationEvent>? _authSubscription;
  
-@@ -74,367 +75,52 @@ class GoogleDriveService {
+@@ -74,7 +75,27 @@ class GoogleDriveService {
    Future<String?> loadSavedAccountEmail() =>
        _preferences.getString(_savedAccountEmailKey);
  
 -  Future<GoogleSignInAccount?> restoreAccount() async {
--    _restoreDiagnostic = 'INITIALIZING';
--    await initialize();
--
--    if (_account != null) {
 +  Future<GoogleSignInAccount?> restoreAccount() {
 +    final active = _account;
 +    if (active != null) {
-       _restoreDiagnostic = 'SESSION_ACTIVE';
--      return _account;
++      _restoreDiagnostic = 'SESSION_ACTIVE';
 +      return Future<GoogleSignInAccount?>.value(active);
-     }
- 
--    _restoreDiagnostic = 'ATTEMPTING_LIGHTWEIGHT_AUTH';
-+    // Satu percobaan pemulihan saja selama proses aplikasi berjalan.
-+    return _restoreInFlight ??= _restoreAccountOnce();
++    }
++
++    final pending = _restoreInFlight;
++    if (pending != null) return pending;
++
++    final future = _restoreAccountOnce();
++    _restoreInFlight = future;
++    future.whenComplete(() {
++      if (identical(_restoreInFlight, future)) {
++        _restoreInFlight = null;
++      }
++    });
++    return future;
 +  }
 +
 +  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
-+    _restoreDiagnostic = 'INITIALIZING';
+     _restoreDiagnostic = 'INITIALIZING';
+     await initialize();
+ 
+@@ -87,7 +108,6 @@ class GoogleDriveService {
  
      try {
--      final attempt = _google.attemptLightweightAuthentication(
+       final attempt = _google.attemptLightweightAuthentication(
 -        reportAllExceptions: true,
--      );
-+      await initialize();
-+
-+      if (_account != null) {
-+        _restoreDiagnostic = 'SESSION_ACTIVE';
-+        return _account;
-+      }
-+
-+      _restoreDiagnostic = 'ATTEMPTING_LIGHTWEIGHT_AUTH';
-+
-+      // Gunakan perilaku default: pembatalan tidak dilempar sebagai exception.
-+      final attempt = _google.attemptLightweightAuthentication();
+       );
  
        if (attempt == null) {
-         _restoreDiagnostic = 'LIGHTWEIGHT_NOT_AVAILABLE';
--        return null;
-+        return _account;
-       }
- 
-       final restored = await attempt;
- 
-       if (restored == null) {
--        _restoreDiagnostic = 'NO_ACTIVE_SESSION';
-+        _restoreDiagnostic = 'LIGHTWEIGHT_NO_SESSION_OR_CANCELLED';
-         return _account;
-       }
- 
-       _setAccount(restored);
-       _restoreDiagnostic = 'LIGHTWEIGHT_RESTORED';
-       return restored;
--    } catch (e) {
--      _restoreDiagnostic = 'LIGHTWEIGHT_ERROR: ${e.runtimeType}';
--      return null;
--    }
--  }
--
--  Future<T> _withDriveApi<T>(
--    Future<T> Function(drive.DriveApi api) action,
--  ) async {
--    final currentAccount = _account;
--
--    if (currentAccount == null) {
--      throw StateError(
--        'Sesi Google belum aktif. Hubungkan ulang Google Drive terlebih dahulu.',
--      );
--    }
--
--    final authorizationClient = currentAccount.authorizationClient;
--    final authorization =
--        await authorizationClient.authorizationForScopes(_scopes) ??
--        await authorizationClient.authorizeScopes(_scopes);
--
--    final client = authorization.authClient(scopes: _scopes);
--
--    try {
--      final api = drive.DriveApi(client);
--      return await action(api);
--    } finally {
--      client.close();
--    }
--  }
--
--  void _validateEncryptedFile(List<int> bytes) {
--    if (bytes.isEmpty || bytes.length > _maximumBackupBytes) {
--      throw const FormatException('Ukuran backup tidak valid.');
--    }
--
--    try {
--      final decoded = jsonDecode(utf8.decode(bytes));
--
--      if (decoded is! Map<String, dynamic> ||
--          decoded['format'] != _backupFormat ||
--          decoded['version'] != _backupVersion ||
--          decoded['cipher'] != 'AES-256-GCM' ||
--          decoded['kdf'] != 'PBKDF2-HMAC-SHA256' ||
--          decoded['iterations'] != 310000 ||
--          decoded['salt'] is! String ||
--          decoded['nonce'] is! String ||
--          decoded['ciphertext'] is! String ||
--          decoded['mac'] is! String) {
--        throw const FormatException(
--          'File bukan backup terenkripsi Buku Utang Warung.',
--        );
--      }
--    } on FormatException {
--      rethrow;
--    } catch (_) {
--      throw const FormatException('Isi file backup tidak valid.');
--    }
--  }
--
--  Future<List<drive.File>> _listAllEncryptedBackups(
--    drive.DriveApi api,
--  ) async {
--    final results = <drive.File>[];
--    String? pageToken;
--
--    do {
--      final response = await api.files.list(
--        q: "trashed = false and "
--            "appProperties has { key='app' and "
--            "value='buku_utang_warung' }",
--        spaces: 'drive',
--        pageSize: 100,
--        pageToken: pageToken,
--        orderBy: 'modifiedTime desc',
--        $fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime)',
--      );
--
--      results.addAll(response.files ?? <drive.File>[]);
--      pageToken = response.nextPageToken;
--    } while (pageToken != null);
--
--    return results;
--  }
--
--  // Membuat versi backup baru tanpa menimpa backup lama.
--  Future<drive.File> createEncryptedBackupVersion(
--    List<int> encryptedBytes,
--  ) async {
--    _validateEncryptedFile(encryptedBytes);
--
--    return _withDriveApi((api) async {
--      final metadata = drive.File()
--        ..name = 'backup_buku_utang_warung.buwbackup'
--        ..mimeType = 'application/octet-stream'
--        ..appProperties = {
--          'app': 'buku_utang_warung_staging',
--          'format': 'encrypted_backup_staging',
--          'version': '1',
--        };
--
--      final media = drive.Media(
--        Stream<List<int>>.value(encryptedBytes),
--        encryptedBytes.length,
--      );
--
--      final uploaded = await api.files.create(
--        metadata,
--        uploadMedia: media,
--        $fields: 'id,name,mimeType,size,createdTime,modifiedTime',
--      );
--
--      if (uploaded.id == null || uploaded.id!.isEmpty) {
--        throw StateError('ID backup baru tidak ditemukan.');
--      }
--
--      return uploaded;
--    });
--  }
--
--  // Memindahkan backup lama/versi gagal ke sampah, bukan menghapus permanen.
--  // Mengaktifkan staging setelah file baru lolos verifikasi.
--  Future<void> activateEncryptedBackupVersion(String fileId) async {
--    if (fileId.trim().isEmpty) {
--      throw ArgumentError('ID file backup kosong.');
--    }
--
--    await _withDriveApi((api) async {
--      await api.files.update(
--        drive.File()
--          ..appProperties = {
--            'app': 'buku_utang_warung',
--            'format': 'encrypted_backup',
--            'version': '1',
--          },
--        fileId,
--        $fields: 'id,appProperties',
--      );
--    });
--  }
--
--  // Mengembalikan file aktif ke status staging.
--  // Dipakai saat aktivasi gagal atau hasil aktivasi tidak pasti.
--  Future<void> deactivateEncryptedBackupVersion(String fileId) async {
--    if (fileId.trim().isEmpty) {
--      throw ArgumentError('ID file backup kosong.');
--    }
--
--    await _withDriveApi((api) async {
--      await api.files.update(
--        drive.File()
--          ..appProperties = {
--            'app': 'buku_utang_warung_staging',
--            'format': 'encrypted_backup_staging',
--            'version': '1',
--          },
--        fileId,
--        $fields: 'id,appProperties',
--      );
--    });
--  }
--
--  // Membaca status file berdasarkan ID untuk memastikan hasil
--  // aktivasi atau pemindahan ke sampah benar-benar terjadi.
--  Future<drive.File> getEncryptedBackupMetadata(String fileId) async {
--    if (fileId.trim().isEmpty) {
--      throw ArgumentError('ID file backup kosong.');
--    }
--
--    return _withDriveApi((api) async {
--      final response = await api.files.get(
--        fileId,
--        $fields: 'id,name,appProperties,trashed,modifiedTime',
--      );
--
--      if (response is! drive.File) {
--        throw StateError(
--          'Google Drive tidak mengembalikan metadata file.',
--        );
--      }
--
--      return response;
--    });
--  }
--
--  Future<void> trashEncryptedBackup(String fileId) async {
--    if (fileId.trim().isEmpty) {
--      throw ArgumentError('ID file backup kosong.');
--    }
--
--    await _withDriveApi((api) async {
--      await api.files.update(
--        drive.File()..trashed = true,
--        fileId,
--        $fields: 'id,trashed',
--      );
--    });
--  }
--
--  Future<drive.File> uploadEncryptedBackup(
--    List<int> encryptedBytes,
--  ) async {
--    _validateEncryptedFile(encryptedBytes);
--
--    final existing = await _withDriveApi(
--      (api) => _listAllEncryptedBackups(api),
--    );
--
--    final uploaded = await createEncryptedBackupVersion(encryptedBytes);
--    final newFileId = uploaded.id;
--
--    if (newFileId == null || newFileId.isEmpty) {
--      throw StateError('ID backup staging tidak tersedia.');
--    }
--
--    final downloaded = await downloadEncryptedBackup(newFileId);
--    _validateEncryptedFile(downloaded);
--
--    if (utf8.decode(downloaded) != utf8.decode(encryptedBytes)) {
--      throw StateError(
--        'Verifikasi backup staging gagal. Backup lama tetap dipertahankan.',
--      );
--    }
--
--    await activateEncryptedBackupVersion(newFileId);
--
--    final activated = await getEncryptedBackupMetadata(newFileId);
--
--    if (activated.trashed == true ||
--        activated.appProperties?['app'] != 'buku_utang_warung' ||
--        activated.appProperties?['format'] != 'encrypted_backup' ||
--        activated.appProperties?['version'] != '1') {
--      throw StateError(
--        'Aktivasi backup baru belum terverifikasi. Backup lama tetap dipertahankan.',
--      );
--    }
--
--    for (final oldFile in existing) {
--      final oldId = oldFile.id;
--      if (oldId == null || oldId.isEmpty || oldId == newFileId) {
--        continue;
--      }
--
--      try {
--        await trashEncryptedBackup(oldId);
--        final status = await getEncryptedBackupMetadata(oldId);
--        if (status.trashed != true) continue;
--      } catch (_) {
--        // Backup baru tetap aktif meskipun pembersihan lama gagal.
--      }
--    }
--
--    return uploaded;
--  }
--
--  Future<List<drive.File>> listEncryptedBackups() async {
--    return _withDriveApi((api) async {
--      final results = await _listAllEncryptedBackups(api);
--      // Restore UI exposes only the latest canonical backup.
--      return results.isEmpty ? <drive.File>[] : <drive.File>[results.first];
--    });
--  }
--
--  Future<Uint8List> downloadEncryptedBackup(String fileId) async {
--    if (fileId.trim().isEmpty) {
--      throw ArgumentError('ID file backup kosong.');
--    }
--
--    return _withDriveApi((api) async {
--      final response = await api.files.get(
--        fileId,
--        downloadOptions: drive.DownloadOptions.fullMedia,
--      );
--
--      if (response is! drive.Media) {
--        throw StateError('Google Drive tidak mengembalikan isi file.');
--      }
--
--      final builder = BytesBuilder(copy: false);
--
--      await for (final chunk in response.stream) {
--        builder.add(chunk);
--
--        if (builder.length > _maximumBackupBytes) {
--          throw const FormatException(
--            'File backup melebihi batas ukuran 100 MB.',
--          );
--        }
--      }
--
--      final bytes = builder.takeBytes();
--      _validateEncryptedFile(bytes);
--
--      return bytes;
--    });
--  }
--
--  Future<String> connectAndTest() async {
--    await initialize();
--
--    if (!_google.supportsAuthenticate()) {
--      throw Exception('Metode login tidak didukung pada perangkat ini.');
--    }
--
--    final account = await _google.authenticate();
--
--    final authorizationClient = account.authorizationClient;
--    final authorization =
--        await authorizationClient.authorizationForScopes(_scopes) ??
--        await authorizationClient.authorizeScopes(_scopes);
--
--    final client = authorization.authClient(scopes: _scopes);
--
--    try {
--      final api = drive.DriveApi(client);
--
--      await api.files.list(
--        pageSize: 1,
--        $fields: 'files(id,name)',
--      );
--    } finally {
--      client.close();
-+    } catch (error) {
-+      _restoreDiagnostic = 'LIGHTWEIGHT_ERROR: ${error.runtimeType}';
-+      return _account;
-     }
--
--    _setAccount(account);
--    await _preferences.setString(_savedAccountEmailKey, account.email);
--    _restoreDiagnostic = 'SESSION_ACTIVE';
--
--    return account.email;
-   }
- 
-   Future<void> signOut() async {
-@@ -442,6 +128,7 @@ class GoogleDriveService {
-     await _google.signOut();
-     await _preferences.remove(_savedAccountEmailKey);
-     _setAccount(null);
-+    _restoreInFlight = Future<GoogleSignInAccount?>.value(null);
-     _restoreDiagnostic = 'SIGNED_OUT';
-   }
- 
 
-=== KODE RESTORE ===
-70-
-71-  String _restoreDiagnostic = 'BELUM_DIPERIKSA';
-72-
-73-  String get restoreDiagnostic => _restoreDiagnostic;
-74-
-75-  Future<String?> loadSavedAccountEmail() =>
-76-      _preferences.getString(_savedAccountEmailKey);
-77-
-78:  Future<GoogleSignInAccount?> restoreAccount() {
-79-    final active = _account;
-80-    if (active != null) {
-81-      _restoreDiagnostic = 'SESSION_ACTIVE';
-82-      return Future<GoogleSignInAccount?>.value(active);
-83-    }
-84-
-85-    // Satu percobaan pemulihan saja selama proses aplikasi berjalan.
-86:    return _restoreInFlight ??= _restoreAccountOnce();
-87-  }
-88-
-89:  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
-90-    _restoreDiagnostic = 'INITIALIZING';
-91-
-92-    try {
-93-      await initialize();
-94-
-95-      if (_account != null) {
-96-        _restoreDiagnostic = 'SESSION_ACTIVE';
-97-        return _account;
-98-      }
-99-
-100-      _restoreDiagnostic = 'ATTEMPTING_LIGHTWEIGHT_AUTH';
-101-
-102-      // Gunakan perilaku default: pembatalan tidak dilempar sebagai exception.
-103-      final attempt = _google.attemptLightweightAuthentication();
-104-
-105-      if (attempt == null) {
-106-        _restoreDiagnostic = 'LIGHTWEIGHT_NOT_AVAILABLE';
-107-        return _account;
-108-      }
-109-
-110-      final restored = await attempt;
-111-
-112-      if (restored == null) {
-113-        _restoreDiagnostic = 'LIGHTWEIGHT_NO_SESSION_OR_CANCELLED';
-114-        return _account;
-115-      }
-116-
-117-      _setAccount(restored);
-118-      _restoreDiagnostic = 'LIGHTWEIGHT_RESTORED';
-119-      return restored;
-120-    } catch (error) {
-121-      _restoreDiagnostic = 'LIGHTWEIGHT_ERROR: ${error.runtimeType}';
-122-      return _account;
-123-    }
-124-  }
-125-
-126:  Future<void> signOut() async {
-127-    await initialize();
-128-    await _google.signOut();
-129-    await _preferences.remove(_savedAccountEmailKey);
-130-    _setAccount(null);
-131-    _restoreInFlight = Future<GoogleSignInAccount?>.value(null);
-132-    _restoreDiagnostic = 'SIGNED_OUT';
-133-  }
-134-
-135-  Future<String> switchAccount() async {
-136-    await signOut();
-137-    return connectAndTest();
-138-  }
-139-}
+=== KONTEKS RESTORE ===
 
-=== FORMAT CHECK ===
-The program dart is not installed. Install it by executing:
- pkg install dart
-FORMAT_EXIT_CODE=127
+=== CEK FILE PENTING TETAP ADA ===
+ADA: _withDriveApi
+ADA: connectAndTest
+ADA: getEncryptedBackupMetadata
+ADA: uploadEncryptedBackup
+ADA: downloadEncryptedBackup
+ADA: restoreAccount
 
-=== BACKUP PATCH ===
--rw-------. 1 u0_a523 u0_a523 12972 Nov 29 13:35 lib/services/google_drive_service.dart.bak-session-fix-20261202-184952
-
-=== COMMIT TERAKHIR ===
-1a2ef02 Add Google Drive automatic backup service
+=== CATATAN ===
+Patch hanya menghindari pemanggilan restore ringan yang tumpang tindih.
+reportAllExceptions:true dihapus agar pembatalan normal tidak diperlakukan sebagai error.
+Tidak ada commit atau push yang dilakukan.

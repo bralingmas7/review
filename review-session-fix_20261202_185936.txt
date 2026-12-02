@@ -1,0 +1,115 @@
+LAPORAN PATCH GOOGLE SESSION
+Waktu: 2026-12-02T18:59:36+07:00
+Project: /data/data/com.termux/files/home/buku
+Branch: test/cloud-auto-backup-20261201
+Backup: /data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
+
+=== STATUS GIT ===
+ M lib/services/google_drive_service.dart
+?? add_backup_indicator.sh
+?? check
+?? commit
+?? diff
+?? fix_diag.sh
+?? fix_google_session.sh
+?? fix_ux.sh
+?? lib/main.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-20261128-191029
+?? lib/screens/settings_screen.dart.bak-20261128-193238
+?? lib/screens/settings_screen.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-auto-retry-20261201-185227
+?? lib/screens/settings_screen.dart.bak-final-20261128-202054
+?? lib/screens/settings_screen.dart.bak-indent-20261201-190256
+?? lib/screens/settings_screen.dart.bak-indent-fix-20261201-194259
+?? lib/screens/settings_screen.dart.bak-journal-20261128-200940
+?? lib/screens/settings_screen.dart.bak-restore-20261128-202237
+?? lib/services/backup_credential_service.dart.bak-20261128-194408
+?? lib/services/google_drive_service.dart.bak-20261128-193238
+?? lib/services/google_drive_service.dart.bak-20261129-133504
+?? lib/services/google_drive_service.dart.bak-session-fix-20261202-184952
+?? lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
+?? patch_google_session.py
+?? patch_rollback_safe.py
+?? patch_rotasi_drive.py
+?? patch_rotasi_jurnal.txt
+?? patch_rotasi_settings.py
+?? patch_staging.py
+?? patch_upload_staging.py
+?? patchv3.py
+?? push
+?? rapikan_backup
+?? review/
+?? status
+?? tambah_fitur.sh
+
+=== DIFF CHECK ===
+
+=== DIFF STAT ===
+ lib/services/google_drive_service.dart | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+=== DIFF GOOGLE DRIVE SERVICE ===
+diff --git a/lib/services/google_drive_service.dart b/lib/services/google_drive_service.dart
+index 319c1b8..1c2a697 100644
+--- a/lib/services/google_drive_service.dart
++++ b/lib/services/google_drive_service.dart
+@@ -29,6 +29,7 @@ class GoogleDriveService {
+   final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
+   static const String _savedAccountEmailKey = 'google_drive_saved_email';
+   Future<void>? _initialization;
++  Future<GoogleSignInAccount?>? _restoreInFlight;
+   GoogleSignInAccount? _account;
+   StreamSubscription<GoogleSignInAuthenticationEvent>? _authSubscription;
+ 
+@@ -74,7 +75,27 @@ class GoogleDriveService {
+   Future<String?> loadSavedAccountEmail() =>
+       _preferences.getString(_savedAccountEmailKey);
+ 
+-  Future<GoogleSignInAccount?> restoreAccount() async {
++  Future<GoogleSignInAccount?> restoreAccount() {
++    final active = _account;
++    if (active != null) {
++      _restoreDiagnostic = 'SESSION_ACTIVE';
++      return Future<GoogleSignInAccount?>.value(active);
++    }
++
++    final pending = _restoreInFlight;
++    if (pending != null) return pending;
++
++    final future = _restoreAccountOnce();
++    _restoreInFlight = future;
++    future.whenComplete(() {
++      if (identical(_restoreInFlight, future)) {
++        _restoreInFlight = null;
++      }
++    });
++    return future;
++  }
++
++  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
+     _restoreDiagnostic = 'INITIALIZING';
+     await initialize();
+ 
+@@ -87,7 +108,6 @@ class GoogleDriveService {
+ 
+     try {
+       final attempt = _google.attemptLightweightAuthentication(
+-        reportAllExceptions: true,
+       );
+ 
+       if (attempt == null) {
+
+=== KONTEKS RESTORE ===
+
+=== CEK FILE PENTING TETAP ADA ===
+ADA: _withDriveApi
+ADA: connectAndTest
+ADA: getEncryptedBackupMetadata
+ADA: uploadEncryptedBackup
+ADA: downloadEncryptedBackup
+ADA: restoreAccount
+
+=== CATATAN ===
+Patch hanya menghindari pemanggilan restore ringan yang tumpang tindih.
+reportAllExceptions:true dihapus agar pembatalan normal tidak diperlakukan sebagai error.
+Tidak ada commit atau push yang dilakukan.
