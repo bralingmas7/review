@@ -1,9 +1,3 @@
-LAPORAN PATCH GOOGLE SESSION
-Waktu: 2026-12-02T18:59:36+07:00
-Project: /data/data/com.termux/files/home/buku
-Branch: test/cloud-auto-backup-20261201
-Backup: /data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
-
 === STATUS GIT ===
  M lib/services/google_drive_service.dart
 ?? add_backup_indicator.sh
@@ -48,7 +42,34 @@ Backup: /data/data/com.termux/files/home/buku/lib/services/google_drive_service.
  lib/services/google_drive_service.dart | 24 ++++++++++++++++++++++--
  1 file changed, 22 insertions(+), 2 deletions(-)
 
-=== DIFF GOOGLE DRIVE SERVICE ===
+=== FUNGSI PENTING ===
+32:  Future<GoogleSignInAccount?>? _restoreInFlight;
+78:  Future<GoogleSignInAccount?> restoreAccount() {
+85:    final pending = _restoreInFlight;
+88:    final future = _restoreAccountOnce();
+89:    _restoreInFlight = future;
+91:      if (identical(_restoreInFlight, future)) {
+92:        _restoreInFlight = null;
+98:  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
+134:  Future<T> _withDriveApi<T>(
+220:    return _withDriveApi((api) async {
+256:    await _withDriveApi((api) async {
+277:    await _withDriveApi((api) async {
+293:  Future<drive.File> getEncryptedBackupMetadata(String fileId) async {
+298:    return _withDriveApi((api) async {
+319:    await _withDriveApi((api) async {
+328:  Future<drive.File> uploadEncryptedBackup(
+333:    final existing = await _withDriveApi(
+344:    final downloaded = await downloadEncryptedBackup(newFileId);
+355:    final activated = await getEncryptedBackupMetadata(newFileId);
+374:        final status = await getEncryptedBackupMetadata(oldId);
+385:    return _withDriveApi((api) async {
+392:  Future<Uint8List> downloadEncryptedBackup(String fileId) async {
+397:    return _withDriveApi((api) async {
+426:  Future<String> connectAndTest() async {
+470:    return connectAndTest();
+
+=== DIFF RESTORE ===
 diff --git a/lib/services/google_drive_service.dart b/lib/services/google_drive_service.dart
 index 319c1b8..1c2a697 100644
 --- a/lib/services/google_drive_service.dart
@@ -98,18 +119,3 @@ index 319c1b8..1c2a697 100644
        );
  
        if (attempt == null) {
-
-=== KONTEKS RESTORE ===
-
-=== CEK FILE PENTING TETAP ADA ===
-ADA: _withDriveApi
-ADA: connectAndTest
-ADA: getEncryptedBackupMetadata
-ADA: uploadEncryptedBackup
-ADA: downloadEncryptedBackup
-ADA: restoreAccount
-
-=== CATATAN ===
-Patch hanya menghindari pemanggilan restore ringan yang tumpang tindih.
-reportAllExceptions:true dihapus agar pembatalan normal tidak diperlakukan sebagai error.
-Tidak ada commit atau push yang dilakukan.
