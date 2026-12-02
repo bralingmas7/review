@@ -1,4 +1,9 @@
-=== STATUS GIT ===
+LAPORAN PERBAIKAN RESTORE FUTURE
+Waktu: 2026-12-02T19:05:44+07:00
+Branch: test/cloud-auto-backup-20261201
+Backup: /data/data/com.termux/files/home/buku/lib/services/google_drive_service.dart.bak-restore-finally-20261202_190544
+
+=== STATUS ===
  M lib/services/google_drive_service.dart
 ?? add_backup_indicator.sh
 ?? check
@@ -20,6 +25,7 @@
 ?? lib/services/backup_credential_service.dart.bak-20261128-194408
 ?? lib/services/google_drive_service.dart.bak-20261128-193238
 ?? lib/services/google_drive_service.dart.bak-20261129-133504
+?? lib/services/google_drive_service.dart.bak-restore-finally-20261202_190544
 ?? lib/services/google_drive_service.dart.bak-session-fix-20261202-184952
 ?? lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
 ?? patch_google_session.py
@@ -39,39 +45,12 @@
 === DIFF CHECK ===
 
 === DIFF STAT ===
- lib/services/google_drive_service.dart | 24 ++++++++++++++++++++++--
- 1 file changed, 22 insertions(+), 2 deletions(-)
+ lib/services/google_drive_service.dart | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
 
-=== FUNGSI PENTING ===
-32:  Future<GoogleSignInAccount?>? _restoreInFlight;
-78:  Future<GoogleSignInAccount?> restoreAccount() {
-85:    final pending = _restoreInFlight;
-88:    final future = _restoreAccountOnce();
-89:    _restoreInFlight = future;
-91:      if (identical(_restoreInFlight, future)) {
-92:        _restoreInFlight = null;
-98:  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
-134:  Future<T> _withDriveApi<T>(
-220:    return _withDriveApi((api) async {
-256:    await _withDriveApi((api) async {
-277:    await _withDriveApi((api) async {
-293:  Future<drive.File> getEncryptedBackupMetadata(String fileId) async {
-298:    return _withDriveApi((api) async {
-319:    await _withDriveApi((api) async {
-328:  Future<drive.File> uploadEncryptedBackup(
-333:    final existing = await _withDriveApi(
-344:    final downloaded = await downloadEncryptedBackup(newFileId);
-355:    final activated = await getEncryptedBackupMetadata(newFileId);
-374:        final status = await getEncryptedBackupMetadata(oldId);
-385:    return _withDriveApi((api) async {
-392:  Future<Uint8List> downloadEncryptedBackup(String fileId) async {
-397:    return _withDriveApi((api) async {
-426:  Future<String> connectAndTest() async {
-470:    return connectAndTest();
-
-=== DIFF RESTORE ===
+=== DIFF FILE TARGET ===
 diff --git a/lib/services/google_drive_service.dart b/lib/services/google_drive_service.dart
-index 319c1b8..1c2a697 100644
+index 319c1b8..215933c 100644
 --- a/lib/services/google_drive_service.dart
 +++ b/lib/services/google_drive_service.dart
 @@ -29,6 +29,7 @@ class GoogleDriveService {
@@ -82,16 +61,14 @@ index 319c1b8..1c2a697 100644
    GoogleSignInAccount? _account;
    StreamSubscription<GoogleSignInAuthenticationEvent>? _authSubscription;
  
-@@ -74,7 +75,27 @@ class GoogleDriveService {
-   Future<String?> loadSavedAccountEmail() =>
+@@ -75,6 +76,27 @@ class GoogleDriveService {
        _preferences.getString(_savedAccountEmailKey);
  
--  Future<GoogleSignInAccount?> restoreAccount() async {
-+  Future<GoogleSignInAccount?> restoreAccount() {
+   Future<GoogleSignInAccount?> restoreAccount() async {
 +    final active = _account;
 +    if (active != null) {
 +      _restoreDiagnostic = 'SESSION_ACTIVE';
-+      return Future<GoogleSignInAccount?>.value(active);
++      return active;
 +    }
 +
 +    final pending = _restoreInFlight;
@@ -99,19 +76,20 @@ index 319c1b8..1c2a697 100644
 +
 +    final future = _restoreAccountOnce();
 +    _restoreInFlight = future;
-+    future.whenComplete(() {
++    try {
++      return await future;
++    } finally {
 +      if (identical(_restoreInFlight, future)) {
 +        _restoreInFlight = null;
 +      }
-+    });
-+    return future;
++    }
 +  }
 +
 +  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
      _restoreDiagnostic = 'INITIALIZING';
      await initialize();
  
-@@ -87,7 +108,6 @@ class GoogleDriveService {
+@@ -87,7 +109,6 @@ class GoogleDriveService {
  
      try {
        final attempt = _google.attemptLightweightAuthentication(
@@ -119,3 +97,35 @@ index 319c1b8..1c2a697 100644
        );
  
        if (attempt == null) {
+
+=== FUNGSI PENTING ===
+32:  Future<GoogleSignInAccount?>? _restoreInFlight;
+78:  Future<GoogleSignInAccount?> restoreAccount() async {
+85:    final pending = _restoreInFlight;
+88:    final future = _restoreAccountOnce();
+89:    _restoreInFlight = future;
+93:      if (identical(_restoreInFlight, future)) {
+94:        _restoreInFlight = null;
+99:  Future<GoogleSignInAccount?> _restoreAccountOnce() async {
+135:  Future<T> _withDriveApi<T>(
+221:    return _withDriveApi((api) async {
+257:    await _withDriveApi((api) async {
+278:    await _withDriveApi((api) async {
+294:  Future<drive.File> getEncryptedBackupMetadata(String fileId) async {
+299:    return _withDriveApi((api) async {
+320:    await _withDriveApi((api) async {
+329:  Future<drive.File> uploadEncryptedBackup(
+334:    final existing = await _withDriveApi(
+345:    final downloaded = await downloadEncryptedBackup(newFileId);
+356:    final activated = await getEncryptedBackupMetadata(newFileId);
+375:        final status = await getEncryptedBackupMetadata(oldId);
+386:    return _withDriveApi((api) async {
+393:  Future<Uint8List> downloadEncryptedBackup(String fileId) async {
+398:    return _withDriveApi((api) async {
+427:  Future<String> connectAndTest() async {
+471:    return connectAndTest();
+
+=== CATATAN ===
+Pembersihan Future sekarang memakai try/finally.
+Tidak menggunakan Future turunan dari whenComplete.
+Tidak ada commit atau push.
