@@ -1,33 +1,401 @@
-LAPORAN PATCH DIAGNOSTIK SESI GOOGLE
-Tanggal: 2026-12-02T21:33:55+07:00
-Branch: test/cloud-auto-backup-20261201
+=== AUDIT PATCH DIAGNOSTIK GOOGLE ===
+Wed Dec  2 21:35:05 WIB 2026
 
-Fitur:
-- Log otomatis saat aplikasi dibuka.
-- Deteksi sesi sebelumnya yang tidak sempat ditutup normal.
-- Log lifecycle aplikasi.
-- Log proses initialize Google.
-- Log proses lightweight authentication.
-- Log hasil restore dan jenis error.
-- Log proses autentikasi manual.
-- Tombol ekspor TXT di Pengaturan.
+=== VALIDASI WHITESPACE / PATCH ===
+EXIT CODE: 0
 
-File baru:
-lib/services/session_diagnostic_service.dart
-
-Backup:
-lib/main.dart.bak-session-diagnostic-20261202_213355
-lib/services/google_drive_service.dart.bak-session-diagnostic-20261202_213355
-lib/screens/settings_screen.dart.bak-session-diagnostic-20261202_213355
-
-Diff check:
-
-Diff stat:
+=== DIFF STAT ===
  lib/main.dart                          |  4 ++-
  lib/screens/settings_screen.dart       | 57 ++++++++++++++++++++++++++++++++++
  lib/services/google_drive_service.dart | 24 +++++++++++++-
  3 files changed, 83 insertions(+), 2 deletions(-)
 
-CATATAN:
-Belum commit dan belum push.
-Log tidak dirancang menyimpan token, password, email, atau isi database.
+=== DIFF MAIN ===
+diff --git a/lib/main.dart b/lib/main.dart
+index eb8ac8e..2149583 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
+ import 'screens/home_screen.dart';
+ import 'services/google_drive_service.dart';
+ import 'services/cloud_auto_backup_service.dart';
++import 'services/session_diagnostic_service.dart';
+ 
+-void main() {
++Future<void> main() async {
+   WidgetsFlutterBinding.ensureInitialized();
++  await SessionDiagnosticService.instance.start();
+   runApp(const BukuUtangApp());
+ 
+   CloudAutoBackupService.instance.start();
+
+=== DIFF GOOGLE DRIVE ===
+diff --git a/lib/services/google_drive_service.dart b/lib/services/google_drive_service.dart
+index 215933c..a9426cd 100644
+--- a/lib/services/google_drive_service.dart
++++ b/lib/services/google_drive_service.dart
+@@ -7,6 +7,8 @@ import 'package:google_sign_in/google_sign_in.dart';
+ import 'package:googleapis/drive/v3.dart' as drive;
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
++import 'session_diagnostic_service.dart';
++
+ class GoogleDriveService {
+   GoogleDriveService._();
+ 
+@@ -50,19 +52,24 @@ class GoogleDriveService {
+   }
+ 
+   Future<void> _initialize() async {
++    await SessionDiagnosticService.instance.record('GOOGLE_INITIALIZE_START');
+     await _google.initialize(serverClientId: _serverClientId);
++    await SessionDiagnosticService.instance.record('GOOGLE_INITIALIZE_OK');
+ 
+     _authSubscription ??= _google.authenticationEvents.listen(
+       (event) {
+         if (event is GoogleSignInAuthenticationEventSignIn) {
++          unawaited(SessionDiagnosticService.instance.record('GOOGLE_AUTH_EVENT', 'SIGN_IN'));
+           _restoreDiagnostic = 'AUTH_EVENT_SIGN_IN';
+           _setAccount(event.user);
+         } else if (event is GoogleSignInAuthenticationEventSignOut) {
++          unawaited(SessionDiagnosticService.instance.record('GOOGLE_AUTH_EVENT', 'SIGN_OUT'));
+           _restoreDiagnostic = 'AUTH_EVENT_SIGN_OUT';
+           _setAccount(null);
+         }
+       },
+       onError: (Object error, StackTrace stack) {
++        unawaited(SessionDiagnosticService.instance.record('GOOGLE_AUTH_STREAM_ERROR', error.runtimeType.toString()));
+         _accountChanges.addError(error, stack);
+       },
+     );
+@@ -97,6 +104,7 @@ class GoogleDriveService {
+   }
+ 
+   Future<GoogleSignInAccount?> _restoreAccountOnce() async {
++    unawaited(SessionDiagnosticService.instance.record('GOOGLE_RESTORE_START'));
+     _restoreDiagnostic = 'INITIALIZING';
+     await initialize();
+ 
+@@ -106,12 +114,14 @@ class GoogleDriveService {
+     }
+ 
+     _restoreDiagnostic = 'ATTEMPTING_LIGHTWEIGHT_AUTH';
++    unawaited(SessionDiagnosticService.instance.record('GOOGLE_LIGHTWEIGHT_ATTEMPT'));
+ 
+     try {
+       final attempt = _google.attemptLightweightAuthentication(
+       );
+ 
+       if (attempt == null) {
++        unawaited(SessionDiagnosticService.instance.record('GOOGLE_LIGHTWEIGHT_RESULT', 'NOT_AVAILABLE'));
+         _restoreDiagnostic = 'LIGHTWEIGHT_NOT_AVAILABLE';
+         return null;
+       }
+@@ -119,14 +129,17 @@ class GoogleDriveService {
+       final restored = await attempt;
+ 
+       if (restored == null) {
++        unawaited(SessionDiagnosticService.instance.record('GOOGLE_LIGHTWEIGHT_RESULT', 'NULL_NO_SESSION'));
+         _restoreDiagnostic = 'NO_ACTIVE_SESSION';
+         return _account;
+       }
+ 
+       _setAccount(restored);
++      unawaited(SessionDiagnosticService.instance.record('GOOGLE_LIGHTWEIGHT_RESULT', 'RESTORED'));
+       _restoreDiagnostic = 'LIGHTWEIGHT_RESTORED';
+       return restored;
+     } catch (e) {
++      unawaited(SessionDiagnosticService.instance.record('GOOGLE_LIGHTWEIGHT_ERROR', e.runtimeType.toString()));
+       _restoreDiagnostic = 'LIGHTWEIGHT_ERROR: ${e.runtimeType}';
+       return null;
+     }
+@@ -431,7 +444,15 @@ class GoogleDriveService {
+       throw Exception('Metode login tidak didukung pada perangkat ini.');
+     }
+ 
+-    final account = await _google.authenticate();
++    unawaited(SessionDiagnosticService.instance.record('GOOGLE_MANUAL_AUTH_START'));
++    late final GoogleSignInAccount account;
++    try {
++      account = await _google.authenticate();
++      unawaited(SessionDiagnosticService.instance.record('GOOGLE_MANUAL_AUTH_ACCOUNT_SELECTED'));
++    } catch (e) {
++      unawaited(SessionDiagnosticService.instance.record('GOOGLE_MANUAL_AUTH_ERROR', e.runtimeType.toString()));
++      rethrow;
++    }
+ 
+     final authorizationClient = account.authorizationClient;
+     final authorization =
+@@ -452,6 +473,7 @@ class GoogleDriveService {
+     }
+ 
+     _setAccount(account);
++    unawaited(SessionDiagnosticService.instance.record('GOOGLE_DRIVE_AUTHORIZED'));
+     await _preferences.setString(_savedAccountEmailKey, account.email);
+     _restoreDiagnostic = 'SESSION_ACTIVE';
+ 
+
+=== DIFF SETTINGS ===
+diff --git a/lib/screens/settings_screen.dart b/lib/screens/settings_screen.dart
+index 9a54641..c550e0a 100644
+--- a/lib/screens/settings_screen.dart
++++ b/lib/screens/settings_screen.dart
+@@ -13,6 +13,7 @@ import '../services/backup_status.dart';
+ import '../services/cloud_auto_backup_service.dart';
+ import '../services/google_drive_service.dart';
+ import '../services/shop_message_settings.dart';
++import '../services/session_diagnostic_service.dart';
+ 
+ class SettingsScreen extends StatefulWidget {
+   const SettingsScreen({super.key});
+@@ -61,6 +62,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
+     _restoreGoogleStatus();
+   }
+ 
++  Future<void> _exportSessionDiagnostic() async {
++    try {
++      final log = await SessionDiagnosticService.instance.readLog();
++
++      if (log.trim().isEmpty) {
++        _message('Belum ada log diagnostik.');
++        return;
++      }
++
++      final now = DateTime.now();
++      final stamp = '${now.year}'
++          '${now.month.toString().padLeft(2, '0')}'
++          '${now.day.toString().padLeft(2, '0')}_'
++          '${now.hour.toString().padLeft(2, '0')}'
++          '${now.minute.toString().padLeft(2, '0')}'
++          '${now.second.toString().padLeft(2, '0')}';
++
++      final result = await FilePicker.saveFile(
++        dialogTitle: 'Ekspor log diagnostik sesi Google',
++        fileName: 'google_session_diagnostic_$stamp.txt',
++        bytes: Uint8List.fromList(utf8.encode(log)),
++        mimeType: 'text/plain',
++      );
++
++      if (result != null) {
++        _message('Log diagnostik berhasil diekspor.');
++      }
++    } catch (e) {
++      _message('Ekspor log diagnostik gagal: $e');
++    }
++  }
++
+   Future<void> _loadShopSettings() async {
+     try {
+       final settings = await ShopMessageSettings.load();
+@@ -1202,6 +1235,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
+                       ),
+                     ),
+                   ],
++                  const Divider(height: 24),
++                  const ListTile(
++                    contentPadding: EdgeInsets.zero,
++                    leading: Icon(Icons.bug_report_outlined),
++                    title: Text('Diagnostik sesi Google'),
++                    subtitle: Text(
++                      'Pencatatan otomatis setiap aplikasi dibuka. '
++                      'Merekam tahapan pemulihan sesi dan lifecycle aplikasi.',
++                    ),
++                  ),
++                  SizedBox(
++                    width: double.infinity,
++                    child: OutlinedButton.icon(
++                      onPressed: _exportSessionDiagnostic,
++                      icon: const Icon(Icons.text_snippet_outlined),
++                      label: const Text('Ekspor log diagnostik (TXT)'),
++                    ),
++                  ),
++                  const SizedBox(height: 8),
++                  const Text(
++                    'Log tidak menyimpan token, password, email, atau isi database. '
++                    'Jika aplikasi dihentikan paksa, catatan akhir mungkin tidak sempat dibuat.',
++                    style: TextStyle(fontSize: 12),
++                  ),
+                   const SizedBox(height: 8),
+                   const Text(
+                     'Backup cloud dienkripsi AES-256-GCM sebelum dikirim. '
+
+=== SERVICE DIAGNOSTIK BARU ===
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SessionDiagnosticService with WidgetsBindingObserver {
+  SessionDiagnosticService._();
+
+  static final SessionDiagnosticService instance =
+      SessionDiagnosticService._();
+
+  static const String _logKey = 'session_diagnostic_log_v1';
+  static const String _activeKey = 'session_diagnostic_active_v1';
+
+  static const int _maxLines = 600;
+  static const int _maxCharacters = 90000;
+
+  late SharedPreferences _preferences;
+
+  Future<void> _writeQueue = Future<void>.value();
+
+  String _log = '';
+  bool _started = false;
+
+  Future<void> start() async {
+    if (_started) return;
+
+    _started = true;
+    WidgetsBinding.instance.addObserver(this);
+
+    try {
+      _preferences = await SharedPreferences.getInstance();
+      _log = _preferences.getString(_logKey) ?? '';
+
+      final previousActive =
+          await _preferences.getBool(_activeKey) ?? false;
+
+      if (previousActive) {
+        await record(
+          'PREVIOUS_SESSION_NO_FINAL_MARKER',
+          'Sesi sebelumnya tidak sempat menulis penanda akhir.',
+        );
+      } else {
+        await record(
+          'PREVIOUS_SESSION_MARKED_INACTIVE',
+          'Penanda sesi sebelumnya tidak aktif.',
+        );
+      }
+
+      await _preferences.setBool(_activeKey, true);
+
+      await record(
+        'APP_START',
+        'Aplikasi dibuka. Diagnostik otomatis aktif.',
+      );
+    } catch (_) {
+      // Diagnostik tidak boleh menghalangi aplikasi berjalan.
+    }
+  }
+
+  Future<void> record(String event, [String detail = '']) {
+    final now = DateTime.now().toLocal().toIso8601String();
+
+    final safeEvent = event.replaceAll(RegExp(r'[\r\n]'), ' ');
+    final safeDetail = detail.replaceAll(RegExp(r'[\r\n]'), ' ');
+
+    final line = '$now | $safeEvent'
+        '${safeDetail.isEmpty ? '' : ' | $safeDetail'}';
+
+    _log = '$_log$line\n';
+
+    final lines = _log.trimRight().split('\n');
+
+    if (lines.length > _maxLines) {
+      _log = '${lines.sublist(lines.length - _maxLines).join('\n')}\n';
+    }
+
+    if (_log.length > _maxCharacters) {
+      _log = _log.substring(_log.length - _maxCharacters);
+    }
+
+    _writeQueue = _writeQueue.then((_) async {
+      try {
+        await _preferences.setString(_logKey, _log);
+      } catch (_) {
+        // Tidak mengganggu fungsi utama aplikasi.
+      }
+    });
+
+    return _writeQueue;
+  }
+
+  Future<String> readLog() async {
+    try {
+      await _writeQueue;
+      _log = await _preferences.getString(_logKey) ?? _log;
+    } catch (_) {}
+
+    return _log;
+  }
+
+  Future<void> clearLog() async {
+    await _writeQueue;
+
+    _log = '';
+    await _preferences.remove(_logKey);
+
+    await record(
+      'LOG_CLEARED',
+      'Log lama dihapus melalui Pengaturan.',
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    unawaited(record('APP_LIFECYCLE', state.name));
+
+    if (state == AppLifecycleState.detached) {
+      unawaited(_markInactive());
+    }
+  }
+
+  Future<void> _markInactive() async {
+    try {
+      await record(
+        'APP_DETACHED',
+        'Flutter menerima status detached.',
+      );
+
+      await _writeQueue;
+      await _preferences.setBool(_activeKey, false);
+    } catch (_) {}
+  }
+}
+
+=== STATUS GIT ===
+ M lib/main.dart
+ M lib/screens/settings_screen.dart
+ M lib/services/google_drive_service.dart
+?? add_backup_indicator.sh
+?? check
+?? commit
+?? diff
+?? fix_diag.sh
+?? fix_google_session.sh
+?? fix_ux.sh
+?? lib/main.dart.bak-auto-20261130-191410
+?? lib/main.dart.bak-session-diagnostic-20261202_213355
+?? lib/screens/settings_screen.dart.bak-20261128-191029
+?? lib/screens/settings_screen.dart.bak-20261128-193238
+?? lib/screens/settings_screen.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-auto-retry-20261201-185227
+?? lib/screens/settings_screen.dart.bak-final-20261128-202054
+?? lib/screens/settings_screen.dart.bak-indent-20261201-190256
+?? lib/screens/settings_screen.dart.bak-indent-fix-20261201-194259
+?? lib/screens/settings_screen.dart.bak-journal-20261128-200940
+?? lib/screens/settings_screen.dart.bak-restore-20261128-202237
+?? lib/screens/settings_screen.dart.bak-session-diagnostic-20261202_213355
+?? lib/services/backup_credential_service.dart.bak-20261128-194408
+?? lib/services/google_drive_service.dart.bak-20261128-193238
+?? lib/services/google_drive_service.dart.bak-20261129-133504
+?? lib/services/google_drive_service.dart.bak-restore-finally-20261202_190544
+?? lib/services/google_drive_service.dart.bak-session-diagnostic-20261202_213355
+?? lib/services/google_drive_service.dart.bak-session-fix-20261202-184952
+?? lib/services/google_drive_service.dart.bak-session-fix-20261202_185936
+?? lib/services/session_diagnostic_service.dart
+?? patch_google_session.py
+?? patch_rollback_safe.py
+?? patch_rotasi_drive.py
+?? patch_rotasi_jurnal.txt
+?? patch_rotasi_settings.py
+?? patch_staging.py
+?? patch_upload_staging.py
+?? patchv3.py
+?? push
+?? rapikan_backup
+?? review/
+?? status
+?? tambah_fitur.sh
