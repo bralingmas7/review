@@ -1,0 +1,1098 @@
+==========================================
+REVIEW PROJECT BUKU UTANG WARUNG
+==========================================
+Tanggal       : Wed Dec  2 18:42:45 WIB 2026
+Branch        : test/cloud-auto-backup-20261201
+Commit        : 1a2ef02928fbc8ee2d56f19b872eeb4b6b534b80
+Commit terakhir:
+1a2ef02 Add Google Drive automatic backup service
+
+========== STATUS GIT ==========
+?? add_backup_indicator.sh
+?? check
+?? commit
+?? diff
+?? fix_diag.sh
+?? fix_google_session.sh
+?? fix_ux.sh
+?? lib/main.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-20261128-191029
+?? lib/screens/settings_screen.dart.bak-20261128-193238
+?? lib/screens/settings_screen.dart.bak-auto-20261130-191410
+?? lib/screens/settings_screen.dart.bak-auto-retry-20261201-185227
+?? lib/screens/settings_screen.dart.bak-final-20261128-202054
+?? lib/screens/settings_screen.dart.bak-indent-20261201-190256
+?? lib/screens/settings_screen.dart.bak-indent-fix-20261201-194259
+?? lib/screens/settings_screen.dart.bak-journal-20261128-200940
+?? lib/screens/settings_screen.dart.bak-restore-20261128-202237
+?? lib/services/backup_credential_service.dart.bak-20261128-194408
+?? lib/services/google_drive_service.dart.bak-20261128-193238
+?? lib/services/google_drive_service.dart.bak-20261129-133504
+?? patch_google_session.py
+?? patch_rollback_safe.py
+?? patch_rotasi_drive.py
+?? patch_rotasi_jurnal.txt
+?? patch_rotasi_settings.py
+?? patch_staging.py
+?? patch_upload_staging.py
+?? patchv3.py
+?? push
+?? rapikan_backup
+?? review/
+?? status
+?? tambah_fitur.sh
+
+========== PERUBAHAN TRACKED ==========
+
+========== GOOGLE DRIVE SERVICE ==========
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:extension_google_sign_in_as_googleapis_auth/extension_google_sign_in_as_googleapis_auth.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:googleapis/drive/v3.dart' as drive;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class GoogleDriveService {
+  GoogleDriveService._();
+
+  static final GoogleDriveService instance = GoogleDriveService._();
+
+  static const String _serverClientId =
+      '83176740993-ughbfdiak2v3mq31prsfpae7pffkaku7.apps.googleusercontent.com';
+
+  static const List<String> _scopes = [
+    'https://www.googleapis.com/auth/drive.file',
+  ];
+
+  static const String _backupFormat =
+      'buku_utang_warung_encrypted_backup';
+
+  static const int _backupVersion = 1;
+  static const int _maximumBackupBytes = 100 * 1024 * 1024;
+
+  final GoogleSignIn _google = GoogleSignIn.instance;
+  final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
+  static const String _savedAccountEmailKey = 'google_drive_saved_email';
+  Future<void>? _initialization;
+  GoogleSignInAccount? _account;
+  StreamSubscription<GoogleSignInAuthenticationEvent>? _authSubscription;
+
+  final StreamController<GoogleSignInAccount?> _accountChanges =
+      StreamController<GoogleSignInAccount?>.broadcast();
+
+  GoogleSignInAccount? get account => _account;
+  Stream<GoogleSignInAccount?> get accountChanges =>
+      _accountChanges.stream;
+
+  void _setAccount(GoogleSignInAccount? account) {
+    _account = account;
+    _accountChanges.add(account);
+  }
+
+  Future<void> initialize() {
+    return _initialization ??= _initialize();
+  }
+
+  Future<void> _initialize() async {
+    await _google.initialize(serverClientId: _serverClientId);
+
+    _authSubscription ??= _google.authenticationEvents.listen(
+      (event) {
+        if (event is GoogleSignInAuthenticationEventSignIn) {
+          _restoreDiagnostic = 'AUTH_EVENT_SIGN_IN';
+          _setAccount(event.user);
+        } else if (event is GoogleSignInAuthenticationEventSignOut) {
+          _restoreDiagnostic = 'AUTH_EVENT_SIGN_OUT';
+          _setAccount(null);
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        _accountChanges.addError(error, stack);
+      },
+    );
+  }
+
+  String _restoreDiagnostic = 'BELUM_DIPERIKSA';
+
+  String get restoreDiagnostic => _restoreDiagnostic;
+
+  Future<String?> loadSavedAccountEmail() =>
+      _preferences.getString(_savedAccountEmailKey);
+
+  Future<GoogleSignInAccount?> restoreAccount() async {
+    _restoreDiagnostic = 'INITIALIZING';
+    await initialize();
+
+    if (_account != null) {
+      _restoreDiagnostic = 'SESSION_ACTIVE';
+      return _account;
+    }
+
+    _restoreDiagnostic = 'ATTEMPTING_LIGHTWEIGHT_AUTH';
+
+    try {
+      final attempt = _google.attemptLightweightAuthentication(
+        reportAllExceptions: true,
+      );
+
+      if (attempt == null) {
+        _restoreDiagnostic = 'LIGHTWEIGHT_NOT_AVAILABLE';
+        return null;
+      }
+
+      final restored = await attempt;
+
+      if (restored == null) {
+        _restoreDiagnostic = 'NO_ACTIVE_SESSION';
+        return _account;
+      }
+
+      _setAccount(restored);
+      _restoreDiagnostic = 'LIGHTWEIGHT_RESTORED';
+      return restored;
+    } catch (e) {
+      _restoreDiagnostic = 'LIGHTWEIGHT_ERROR: ${e.runtimeType}';
+      return null;
+    }
+  }
+
+  Future<T> _withDriveApi<T>(
+    Future<T> Function(drive.DriveApi api) action,
+  ) async {
+    final currentAccount = _account;
+
+    if (currentAccount == null) {
+      throw StateError(
+        'Sesi Google belum aktif. Hubungkan ulang Google Drive terlebih dahulu.',
+      );
+    }
+
+    final authorizationClient = currentAccount.authorizationClient;
+    final authorization =
+        await authorizationClient.authorizationForScopes(_scopes) ??
+        await authorizationClient.authorizeScopes(_scopes);
+
+    final client = authorization.authClient(scopes: _scopes);
+
+    try {
+      final api = drive.DriveApi(client);
+      return await action(api);
+    } finally {
+      client.close();
+    }
+  }
+
+  void _validateEncryptedFile(List<int> bytes) {
+    if (bytes.isEmpty || bytes.length > _maximumBackupBytes) {
+      throw const FormatException('Ukuran backup tidak valid.');
+    }
+
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+
+      if (decoded is! Map<String, dynamic> ||
+          decoded['format'] != _backupFormat ||
+          decoded['version'] != _backupVersion ||
+          decoded['cipher'] != 'AES-256-GCM' ||
+          decoded['kdf'] != 'PBKDF2-HMAC-SHA256' ||
+          decoded['iterations'] != 310000 ||
+          decoded['salt'] is! String ||
+          decoded['nonce'] is! String ||
+          decoded['ciphertext'] is! String ||
+          decoded['mac'] is! String) {
+        throw const FormatException(
+          'File bukan backup terenkripsi Buku Utang Warung.',
+        );
+      }
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Isi file backup tidak valid.');
+    }
+  }
+
+  Future<List<drive.File>> _listAllEncryptedBackups(
+    drive.DriveApi api,
+  ) async {
+    final results = <drive.File>[];
+    String? pageToken;
+
+    do {
+      final response = await api.files.list(
+        q: "trashed = false and "
+            "appProperties has { key='app' and "
+            "value='buku_utang_warung' }",
+        spaces: 'drive',
+        pageSize: 100,
+        pageToken: pageToken,
+        orderBy: 'modifiedTime desc',
+        $fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime)',
+      );
+
+      results.addAll(response.files ?? <drive.File>[]);
+      pageToken = response.nextPageToken;
+    } while (pageToken != null);
+
+    return results;
+  }
+
+  // Membuat versi backup baru tanpa menimpa backup lama.
+  Future<drive.File> createEncryptedBackupVersion(
+    List<int> encryptedBytes,
+  ) async {
+    _validateEncryptedFile(encryptedBytes);
+
+    return _withDriveApi((api) async {
+      final metadata = drive.File()
+        ..name = 'backup_buku_utang_warung.buwbackup'
+        ..mimeType = 'application/octet-stream'
+        ..appProperties = {
+          'app': 'buku_utang_warung_staging',
+          'format': 'encrypted_backup_staging',
+          'version': '1',
+        };
+
+      final media = drive.Media(
+        Stream<List<int>>.value(encryptedBytes),
+        encryptedBytes.length,
+      );
+
+      final uploaded = await api.files.create(
+        metadata,
+        uploadMedia: media,
+        $fields: 'id,name,mimeType,size,createdTime,modifiedTime',
+      );
+
+      if (uploaded.id == null || uploaded.id!.isEmpty) {
+        throw StateError('ID backup baru tidak ditemukan.');
+      }
+
+      return uploaded;
+    });
+  }
+
+  // Memindahkan backup lama/versi gagal ke sampah, bukan menghapus permanen.
+  // Mengaktifkan staging setelah file baru lolos verifikasi.
+  Future<void> activateEncryptedBackupVersion(String fileId) async {
+    if (fileId.trim().isEmpty) {
+      throw ArgumentError('ID file backup kosong.');
+    }
+
+    await _withDriveApi((api) async {
+      await api.files.update(
+        drive.File()
+          ..appProperties = {
+            'app': 'buku_utang_warung',
+            'format': 'encrypted_backup',
+            'version': '1',
+          },
+        fileId,
+        $fields: 'id,appProperties',
+      );
+    });
+  }
+
+  // Mengembalikan file aktif ke status staging.
+  // Dipakai saat aktivasi gagal atau hasil aktivasi tidak pasti.
+  Future<void> deactivateEncryptedBackupVersion(String fileId) async {
+    if (fileId.trim().isEmpty) {
+      throw ArgumentError('ID file backup kosong.');
+    }
+
+    await _withDriveApi((api) async {
+      await api.files.update(
+        drive.File()
+          ..appProperties = {
+            'app': 'buku_utang_warung_staging',
+            'format': 'encrypted_backup_staging',
+            'version': '1',
+          },
+        fileId,
+        $fields: 'id,appProperties',
+      );
+    });
+  }
+
+  // Membaca status file berdasarkan ID untuk memastikan hasil
+  // aktivasi atau pemindahan ke sampah benar-benar terjadi.
+  Future<drive.File> getEncryptedBackupMetadata(String fileId) async {
+    if (fileId.trim().isEmpty) {
+      throw ArgumentError('ID file backup kosong.');
+    }
+
+    return _withDriveApi((api) async {
+      final response = await api.files.get(
+        fileId,
+        $fields: 'id,name,appProperties,trashed,modifiedTime',
+      );
+
+      if (response is! drive.File) {
+        throw StateError(
+          'Google Drive tidak mengembalikan metadata file.',
+        );
+      }
+
+      return response;
+    });
+  }
+
+  Future<void> trashEncryptedBackup(String fileId) async {
+    if (fileId.trim().isEmpty) {
+      throw ArgumentError('ID file backup kosong.');
+    }
+
+    await _withDriveApi((api) async {
+      await api.files.update(
+        drive.File()..trashed = true,
+        fileId,
+        $fields: 'id,trashed',
+      );
+    });
+  }
+
+  Future<drive.File> uploadEncryptedBackup(
+    List<int> encryptedBytes,
+  ) async {
+    _validateEncryptedFile(encryptedBytes);
+
+    final existing = await _withDriveApi(
+      (api) => _listAllEncryptedBackups(api),
+    );
+
+    final uploaded = await createEncryptedBackupVersion(encryptedBytes);
+    final newFileId = uploaded.id;
+
+    if (newFileId == null || newFileId.isEmpty) {
+      throw StateError('ID backup staging tidak tersedia.');
+    }
+
+    final downloaded = await downloadEncryptedBackup(newFileId);
+    _validateEncryptedFile(downloaded);
+
+    if (utf8.decode(downloaded) != utf8.decode(encryptedBytes)) {
+      throw StateError(
+        'Verifikasi backup staging gagal. Backup lama tetap dipertahankan.',
+      );
+    }
+
+    await activateEncryptedBackupVersion(newFileId);
+
+    final activated = await getEncryptedBackupMetadata(newFileId);
+
+    if (activated.trashed == true ||
+        activated.appProperties?['app'] != 'buku_utang_warung' ||
+        activated.appProperties?['format'] != 'encrypted_backup' ||
+        activated.appProperties?['version'] != '1') {
+      throw StateError(
+        'Aktivasi backup baru belum terverifikasi. Backup lama tetap dipertahankan.',
+      );
+    }
+
+    for (final oldFile in existing) {
+      final oldId = oldFile.id;
+      if (oldId == null || oldId.isEmpty || oldId == newFileId) {
+        continue;
+      }
+
+      try {
+        await trashEncryptedBackup(oldId);
+        final status = await getEncryptedBackupMetadata(oldId);
+        if (status.trashed != true) continue;
+      } catch (_) {
+        // Backup baru tetap aktif meskipun pembersihan lama gagal.
+      }
+    }
+
+    return uploaded;
+  }
+
+  Future<List<drive.File>> listEncryptedBackups() async {
+    return _withDriveApi((api) async {
+      final results = await _listAllEncryptedBackups(api);
+      // Restore UI exposes only the latest canonical backup.
+      return results.isEmpty ? <drive.File>[] : <drive.File>[results.first];
+    });
+  }
+
+  Future<Uint8List> downloadEncryptedBackup(String fileId) async {
+    if (fileId.trim().isEmpty) {
+      throw ArgumentError('ID file backup kosong.');
+    }
+
+    return _withDriveApi((api) async {
+      final response = await api.files.get(
+        fileId,
+        downloadOptions: drive.DownloadOptions.fullMedia,
+      );
+
+      if (response is! drive.Media) {
+        throw StateError('Google Drive tidak mengembalikan isi file.');
+      }
+
+      final builder = BytesBuilder(copy: false);
+
+      await for (final chunk in response.stream) {
+        builder.add(chunk);
+
+        if (builder.length > _maximumBackupBytes) {
+          throw const FormatException(
+            'File backup melebihi batas ukuran 100 MB.',
+          );
+        }
+      }
+
+      final bytes = builder.takeBytes();
+      _validateEncryptedFile(bytes);
+
+      return bytes;
+    });
+  }
+
+  Future<String> connectAndTest() async {
+    await initialize();
+
+    if (!_google.supportsAuthenticate()) {
+      throw Exception('Metode login tidak didukung pada perangkat ini.');
+    }
+
+    final account = await _google.authenticate();
+
+    final authorizationClient = account.authorizationClient;
+    final authorization =
+        await authorizationClient.authorizationForScopes(_scopes) ??
+        await authorizationClient.authorizeScopes(_scopes);
+
+    final client = authorization.authClient(scopes: _scopes);
+
+    try {
+      final api = drive.DriveApi(client);
+
+      await api.files.list(
+        pageSize: 1,
+        $fields: 'files(id,name)',
+      );
+    } finally {
+      client.close();
+    }
+
+    _setAccount(account);
+    await _preferences.setString(_savedAccountEmailKey, account.email);
+    _restoreDiagnostic = 'SESSION_ACTIVE';
+
+    return account.email;
+  }
+
+  Future<void> signOut() async {
+    await initialize();
+    await _google.signOut();
+    await _preferences.remove(_savedAccountEmailKey);
+    _setAccount(null);
+    _restoreDiagnostic = 'SIGNED_OUT';
+  }
+
+  Future<String> switchAccount() async {
+    await signOut();
+    return connectAndTest();
+  }
+}
+
+========== CLOUD AUTO BACKUP SERVICE ==========
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:google_sign_in/google_sign_in.dart';
+
+import '../db.dart';
+import 'backup_crypto_service.dart';
+import 'backup_credential_service.dart';
+import 'backup_status.dart';
+import 'google_drive_service.dart';
+
+class CloudAutoBackupService with WidgetsBindingObserver {
+  CloudAutoBackupService._();
+
+  static final CloudAutoBackupService instance =
+      CloudAutoBackupService._();
+
+  static const Duration _debounce = Duration(seconds: 3);
+  static const Duration _retryDelay = Duration(minutes: 1);
+
+  final Connectivity _connectivity = Connectivity();
+
+  Timer? _timer;
+  StreamSubscription<GoogleSignInAccount?>? _accountSubscription;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+
+  bool _started = false;
+  bool _running = false;
+
+  bool _requestedWhileRunning = false;
+
+  void start() {
+    if (_started) return;
+    _started = true;
+
+    WidgetsBinding.instance.addObserver(this);
+
+    BackupStatus.instance.driveDirty.addListener(_onDirtyChanged);
+
+    _accountSubscription =
+        GoogleDriveService.instance.accountChanges.listen(
+      (account) {
+        if (account != null) requestBackup();
+      },
+      onError: (Object error, StackTrace stack) {
+        debugPrint('Auto backup: perubahan akun gagal: $error');
+      },
+    );
+
+    _connectivitySubscription =
+        _connectivity.onConnectivityChanged.listen(
+      (results) {
+        if (results.any((r) => r != ConnectivityResult.none)) {
+          requestBackup();
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        debugPrint('Auto backup: koneksi berubah: $error');
+      },
+    );
+
+    if (GoogleDriveService.instance.account != null) {
+      requestBackup();
+    }
+  }
+
+  void _onDirtyChanged() {
+    if (BackupStatus.instance.driveDirty.value == true) {
+      requestBackup();
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  void requestBackup() {
+    if (!_started ||
+        BackupStatus.instance.driveDirty.value != true) {
+      return;
+    }
+
+    _timer?.cancel();
+    _timer = Timer(_debounce, () {
+      _timer = null;
+      unawaited(_run());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      requestBackup();
+    }
+  }
+
+  Future<void> _run() async {
+    if (_running) {
+      _requestedWhileRunning = true;
+      return;
+    }
+
+    if (BackupStatus.instance.driveDirty.value != true) return;
+
+    if (GoogleDriveService.instance.account == null) return;
+
+    _running = true;
+    Duration? retryAfter;
+
+    try {
+      final connection = await _connectivity.checkConnectivity();
+
+      if (!connection.any((r) => r != ConnectivityResult.none)) {
+        return;
+      }
+
+      // Jangan mengganggu proses rotasi password yang belum selesai.
+      final journal =
+          await BackupCredentialService.instance.readRotationJournal();
+
+      if (journal != null) {
+        retryAfter = _retryDelay;
+        return;
+      }
+
+      final password =
+          await BackupCredentialService.instance.readPassword();
+
+      if (password == null) {
+        debugPrint(
+          'Auto backup tertunda: password backup belum tersimpan.',
+        );
+        return;
+      }
+
+      if (password.runes.length <
+          BackupCryptoService.minimumPasswordLength) {
+        debugPrint(
+          'Auto backup tertunda: password perlu diperbarui.',
+        );
+        return;
+      }
+
+      final revision = BackupStatus.instance.revision;
+
+      final data = await AppDb.instance.exportBackup();
+
+      final encrypted =
+          await BackupCryptoService.instance.encryptBackup(
+        data,
+        password,
+      );
+
+      // Pastikan sesi masih aktif sebelum upload.
+      if (GoogleDriveService.instance.account == null) return;
+
+      await GoogleDriveService.instance.uploadEncryptedBackup(encrypted);
+
+      await BackupStatus.instance.markDriveBackedUp(revision);
+
+      if (BackupStatus.instance.driveDirty.value == true) {
+        // Ada perubahan baru ketika upload berlangsung.
+        retryAfter = _debounce;
+      }
+
+      debugPrint('Auto backup Google Drive berhasil.');
+    } catch (error, stack) {
+      debugPrint('Auto backup Google Drive gagal: $error');
+      debugPrintStack(stackTrace: stack);
+      retryAfter = _retryDelay;
+    } finally {
+      _running = false;
+
+      final requested = _requestedWhileRunning;
+      _requestedWhileRunning = false;
+
+      if (BackupStatus.instance.driveDirty.value == true) {
+        if (requested) {
+          requestBackup();
+        } else if (retryAfter != null) {
+          _timer?.cancel();
+          _timer = Timer(retryAfter, () {
+            _timer = null;
+            unawaited(_run());
+          });
+        }
+      }
+    }
+  }
+}
+
+========== MAIN DART ==========
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'screens/home_screen.dart';
+import 'services/google_drive_service.dart';
+import 'services/cloud_auto_backup_service.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const BukuUtangApp());
+
+  CloudAutoBackupService.instance.start();
+
+  // Restore Google session without delaying offline-first app startup.
+  unawaited(
+    GoogleDriveService.instance.restoreAccount().then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {
+        debugPrint('Pemulihan sesi Google saat startup gagal: $error');
+      },
+    ),
+  );
+}
+
+class BukuUtangApp extends StatelessWidget {
+  const BukuUtangApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Buku Utang Warung',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D32)),
+        visualDensity: VisualDensity.standard,
+      ),
+      home: const HomeScreen(),
+    );
+  }
+}
+
+========== SETTINGS SCREEN: GOOGLE ==========
+32-  String _googleRestoreStatus = 'Belum diperiksa';
+33-  StreamSubscription<GoogleSignInAccount?>? _googleAccountSubscription;
+34-  bool _rotationRecoveryRunning = false;
+35-
+36-  @override
+37-  void initState() {
+38-    super.initState();
+39-    _loadShopSettings();
+40-
+41-    final google = GoogleDriveService.instance;
+42-    _googleEmail = google.account?.email;
+43-
+44-    _googleAccountSubscription = google.accountChanges.listen(
+45-      (account) {
+46-        // Event tanpa akun tidak menghapus identitas yang tersimpan.
+47:        // Logout eksplisit ditangani oleh _logoutGoogle().
+48-        if (!mounted || account == null) return;
+49-
+50-        setState(() {
+51-          _googleEmail = account.email;
+52-          _googleRestoreStatus =
+53-              GoogleDriveService.instance.restoreDiagnostic;
+54-        });
+55-      },
+56-      onError: (Object error, StackTrace stack) {
+57-        debugPrint('Perubahan sesi Google gagal: $error');
+58-      },
+59-    );
+60-
+61:    _restoreGoogleStatus();
+62-  }
+63-
+64-  Future<void> _loadShopSettings() async {
+65-    try {
+66-      final settings = await ShopMessageSettings.load();
+67-      if (!mounted) return;
+68-      _shopNameController.text = settings.shopName;
+69-      _shopHeaderController.text = settings.header;
+70-      _shopFooterController.text = settings.footer;
+71-    } catch (e) {
+72-      debugPrint('Gagal memuat pengaturan warung: $e');
+73-    }
+74-  }
+75-
+76-  Future<void> _saveShopSettings() async {
+77-    if (_savingShop) return;
+78-    setState(() => _savingShop = true);
+79-    try {
+80-      await ShopMessageSettings(
+81-        shopName: _shopNameController.text,
+82-        header: _shopHeaderController.text,
+83-        footer: _shopFooterController.text,
+84-      ).save();
+85-
+86-      if (!mounted) return;
+87-      ScaffoldMessenger.of(context).showSnackBar(
+88-        const SnackBar(content: Text('Pengaturan warung berhasil disimpan.')),
+89-      );
+90-    } catch (e) {
+91-      if (!mounted) return;
+92-      ScaffoldMessenger.of(context).showSnackBar(
+93-        SnackBar(content: Text('Gagal menyimpan pengaturan: $e')),
+94-      );
+95-    } finally {
+96-      if (mounted) setState(() => _savingShop = false);
+97-    }
+98-  }
+99-
+100-  @override
+101-  void dispose() {
+102-    _googleAccountSubscription?.cancel();
+103-    _shopNameController.dispose();
+104-    _shopHeaderController.dispose();
+105-    _shopFooterController.dispose();
+106-    super.dispose();
+107-  }
+108-
+109:  Future<void> _restoreGoogleStatus() async {
+110-    try {
+111-      final google = GoogleDriveService.instance;
+112:      final account = await google.restoreAccount();
+113-      final savedEmail = await google.loadSavedAccountEmail();
+114-
+115-      if (!mounted) return;
+116-
+117-      setState(() {
+118-        _googleEmail = account?.email ?? savedEmail;
+119-        final base = account != null
+120-            ? 'SESI_AKTIF'
+121-            : savedEmail != null
+122-                ? 'IDENTITAS_TERSIMPAN_SESI_BELUM_AKTIF'
+123-                : 'BELUM_TERHUBUNG';
+124-        _googleRestoreStatus = '$base | ${google.restoreDiagnostic}';
+125-      });
+126-      if (account != null) {
+127-        await _recoverPendingCloudPasswordRotation();
+128-      }
+129-    } catch (e) {
+130-      if (!mounted) return;
+131-      setState(() {
+132-        _googleRestoreStatus =
+133-            GoogleDriveService.instance.restoreDiagnostic;
+134-      });
+135-      debugPrint('Pemulihan status Google gagal: $e');
+136-    }
+137-  }
+138-
+139:  Future<void> _connectGoogle() async {
+140-    if (_busy) return;
+141-    setState(() => _busy = true);
+142-
+143-    try {
+144-      final email =
+145-          await GoogleDriveService.instance.connectAndTest();
+146-
+147-      if (!mounted) return;
+148-      setState(() => _googleEmail = email);
+149-      _message('Google Drive berhasil terhubung: $email');
+150-      await _recoverPendingCloudPasswordRotation();
+151-    } catch (e) {
+152-      _message('Koneksi Google gagal: $e');
+153-    } finally {
+154-      if (mounted) setState(() => _busy = false);
+155-    }
+156-  }
+157-
+158-  Future<void> _switchGoogle() async {
+159-    if (_busy) return;
+160-    setState(() => _busy = true);
+161-
+162-    try {
+163-      final email =
+164-          await GoogleDriveService.instance.switchAccount();
+165-
+166-      if (!mounted) return;
+167-      setState(() => _googleEmail = email);
+168-      _message('Akun Google berhasil diganti: $email');
+169-      await _recoverPendingCloudPasswordRotation();
+170-    } catch (e) {
+171-      _message('Ganti akun gagal: $e');
+172-    } finally {
+173-      if (mounted) setState(() => _busy = false);
+174-    }
+175-  }
+176-
+177-  Future<void> _logoutGoogle() async {
+178-    if (_busy) return;
+179-    setState(() => _busy = true);
+180-
+181-    try {
+182-      await GoogleDriveService.instance.signOut();
+183-
+184-      if (!mounted) return;
+185-      setState(() => _googleEmail = null);
+186:      _message('Logout Google berhasil. Data lokal tetap aman.');
+187-    } catch (e) {
+188:      _message('Logout Google gagal: $e');
+189-    } finally {
+190-      if (mounted) setState(() => _busy = false);
+191-    }
+192-  }
+193-
+194-  void _message(String message) {
+195-    if (!mounted) return;
+196-    ScaffoldMessenger.of(context).showSnackBar(
+197-      SnackBar(content: Text(message)),
+198-    );
+199-  }
+200-
+201-  Future<void> _backup() async {
+202-    if (_busy) return;
+203-    setState(() => _busy = true);
+204-
+205-    try {
+206-      final revision = BackupStatus.instance.revision;
+207-      final data = await AppDb.instance.exportBackup();
+208-      final json = const JsonEncoder.withIndent('  ').convert(data);
+209-      final now = DateTime.now();
+210-      final stamp = '${now.year}'
+211-          '${now.month.toString().padLeft(2, '0')}'
+212-          '${now.day.toString().padLeft(2, '0')}_'
+213-          '${now.hour.toString().padLeft(2, '0')}'
+214-          '${now.minute.toString().padLeft(2, '0')}';
+215-
+216-      final result = await FilePicker.saveFile(
+217-        dialogTitle: 'Simpan backup Buku Utang Warung',
+218-        fileName: 'backup_buku_utang_$stamp.json',
+219-        bytes: Uint8List.fromList(utf8.encode(json)),
+220-        mimeType: 'application/json',
+221-      );
+222-
+223-      if (result != null) {
+224-        await BackupStatus.instance.markLocalBackedUp(revision);
+225-        _message('File backup berhasil disimpan.');
+226-      }
+227-    } catch (e) {
+228-      _message('Backup gagal: $e');
+229-    } finally {
+230-      if (mounted) setState(() => _busy = false);
+231-    }
+232-  }
+233-
+--
+1094-                    subtitle: Text(
+1095-                      'Backup terenkripsi otomatis setelah data berubah, selama akun Google login dan internet tersedia.',
+1096-                    ),
+1097-                  ),
+1098-                  Padding(
+1099-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+1100-                    child: Align(
+1101-                      alignment: Alignment.centerLeft,
+1102-                      child: Column(
+1103-                        crossAxisAlignment: CrossAxisAlignment.start,
+1104-                        children: [
+1105-                          Text(
+1106-                            GoogleDriveService.instance.account != null
+1107-                                ? 'Sesi Google aktif.'
+1108-                                : _googleEmail != null
+1109:                                    ? 'Akun tersimpan. Ketuk "Verifikasi akun Google" '
+1110-                                        'sebelum backup atau pulihkan.'
+1111-                                    : 'Belum terhubung ke Google Drive.',
+1112-                            style: const TextStyle(fontSize: 13),
+1113-                          ),
+1114-                          const SizedBox(height: 4),
+1115-                          Text(
+1116-                            'Detail teknis: $_googleRestoreStatus',
+1117-                            style: const TextStyle(fontSize: 11),
+1118-                          ),
+1119-                        ],
+1120-                      ),
+1121-                    ),
+1122-                  ),
+1123-                  if (_googleEmail != null) ...[
+1124-                    const SizedBox(height: 8),
+1125-                    ListTile(
+1126-                      contentPadding: EdgeInsets.zero,
+1127-                      leading: const Icon(Icons.account_circle_outlined),
+1128-                      title: const Text('Akun Google terakhir digunakan'),
+1129-                      subtitle: Text(_googleEmail!),
+1130-                    ),
+1131-                    if (GoogleDriveService.instance.account == null) ...[
+1132-                      const SizedBox(height: 8),
+1133-                      SizedBox(
+1134-                        width: double.infinity,
+1135-                        child: FilledButton.icon(
+1136:                          onPressed: _busy ? null : _connectGoogle,
+1137-                          icon: const Icon(Icons.login),
+1138:                          label: const Text('Verifikasi akun Google'),
+1139-                        ),
+1140-                      ),
+1141-                    ],
+1142-                    SizedBox(
+1143-                      width: double.infinity,
+1144-                      child: OutlinedButton.icon(
+1145-                        onPressed: _busy ? null : _switchGoogle,
+1146-                        icon: const Icon(Icons.switch_account),
+1147:                        label: const Text('Ganti akun Google'),
+1148-                      ),
+1149-                    ),
+1150-                    SizedBox(
+1151-                      width: double.infinity,
+1152-                      child: TextButton.icon(
+1153-                        onPressed: _busy ? null : _logoutGoogle,
+1154-                        icon: const Icon(Icons.logout),
+1155:                        label: const Text('Logout Google'),
+1156-                      ),
+1157-                    ),
+1158-                  ] else
+1159-                    SizedBox(
+1160-                      width: double.infinity,
+1161-                      child: FilledButton.icon(
+1162:                        onPressed: _busy ? null : _connectGoogle,
+1163-                        icon: const Icon(Icons.login),
+1164-                        label: const Text('Hubungkan Google Drive'),
+1165-                      ),
+1166-                    ),
+1167-                  if (_googleEmail != null) ...[
+1168-                    const SizedBox(height: 12),
+1169-                    SizedBox(
+1170-                      width: double.infinity,
+1171-                      child: FilledButton.icon(
+1172-                        onPressed: _busy ? null : _cloudBackup,
+1173-                        icon: const Icon(Icons.cloud_upload_outlined),
+1174-                        label: const Text('Backup ke Google Drive'),
+1175-                      ),
+1176-                    ),
+1177-                    const SizedBox(height: 8),
+1178-                    SizedBox(
+1179-                      width: double.infinity,
+1180-                      child: OutlinedButton.icon(
+1181-                        onPressed: _busy ? null : _cloudRestore,
+1182-                        icon: const Icon(Icons.cloud_download_outlined),
+1183-                        label: const Text('Pulihkan dari Google Drive'),
+1184-                      ),
+1185-                    ),
+1186-                    const SizedBox(height: 8),
+1187-                    SizedBox(
+1188-                      width: double.infinity,
+1189-                      child: OutlinedButton.icon(
+1190-                        onPressed: _busy ? null : _rotateCloudPassword,
+1191-                        icon: const Icon(Icons.password),
+1192-                        label: const Text('Ganti Password Backup'),
+1193-                      ),
+1194-                    ),
+1195-                    const SizedBox(height: 4),
+1196-                    SizedBox(
+1197-                      width: double.infinity,
+1198-                      child: TextButton.icon(
+1199-                        onPressed: _busy ? null : _clearSavedCloudPassword,
+1200-                        icon: const Icon(Icons.key_off),
+1201-                        label: const Text('Hapus Password Tersimpan dari HP'),
+1202-                      ),
+1203-                    ),
+1204-                  ],
+1205-                  const SizedBox(height: 8),
+1206-                  const Text(
+1207-                    'Backup cloud dienkripsi AES-256-GCM sebelum dikirim. '
+--
+1209-                    'perangkat ini. Perangkat baru tetap memerlukan password '
+1210-                    'untuk restore.',
+1211-                    style: TextStyle(fontSize: 12),
+1212-                  ),
+1213-                ],
+1214-              ),
+1215-            ),
+1216-          ),
+1217-          if (_busy) ...[
+1218-            const SizedBox(height: 20),
+1219-            const Center(child: CircularProgressIndicator()),
+1220-          ],
+1221-          const SizedBox(height: 16),
+1222-          const Text(
+1223-            'Data aplikasi tetap tersimpan di perangkat. '
+1224:            'Logout akun Google nantinya tidak akan menghapus data lokal.',
+1225-            textAlign: TextAlign.center,
+1226-          ),
+1227-        ],
+1228-      ),
+1229-    );
+1230-  }
+1231-}
+
+========== DEPENDENCIES ==========
+17:  google_sign_in: ^7.2.0
+18:  googleapis: ^19.0.0
+19:  extension_google_sign_in_as_googleapis_auth: ^3.0.0
+23:  connectivity_plus: ^7.3.1
+
+========== CATATAN REVIEW ==========
+Fokus:
+- Pemulihan sesi Google saat startup
+- Account picker dan pembatalan login
+- Duplikasi pemanggilan restoreAccount
+- Auto backup saat database berubah
+- Kondisi offline dan sesi Google tidak aktif
+- Keamanan password serta jurnal rotasi backup
+
+Laporan dibuat dari kode lokal.
+Tidak mengubah file project.
+Tidak melakukan commit atau push repo project.
